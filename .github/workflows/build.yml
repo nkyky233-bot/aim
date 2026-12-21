@@ -1,0 +1,831 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Write settings.gradle.kts
+        run: |
+          cat > settings.gradle.kts <<'POOLAIM_EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "PoolAim"
+          include(":app")
+          POOLAIM_EOF
+      - name: Write build.gradle.kts
+        run: |
+          cat > build.gradle.kts <<'POOLAIM_EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          POOLAIM_EOF
+      - name: Write gradle.properties
+        run: |
+          cat > gradle.properties <<'POOLAIM_EOF'
+          org.gradle.jvmargs=-Xmx3g
+          POOLAIM_EOF
+      - name: Write app/build.gradle.kts
+        run: |
+          mkdir -p app
+          cat > app/build.gradle.kts <<'POOLAIM_EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.poolaim"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.poolaim"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          POOLAIM_EOF
+      - name: Write app/src/main/AndroidManifest.xml
+        run: |
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'POOLAIM_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <application
+                  android:label="Pool Aim"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".CaptureService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaProjection" />
+              </application>
+          </manifest>
+          POOLAIM_EOF
+      - name: Write app/src/main/java/com/example/poolaim/MainActivity.kt
+        run: |
+          mkdir -p app/src/main/java/com/example/poolaim
+          cat > app/src/main/java/com/example/poolaim/MainActivity.kt <<'POOLAIM_EOF'
+          package com.example.poolaim
+
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.media.projection.MediaProjectionManager
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+              private val reqCapture = 1
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.gravity = Gravity.CENTER
+                  root.setPadding(48, 48, 48, 48)
+
+                  val info = TextView(this)
+                  info.textSize = 16f
+                  info.text = "راهنما:\n" +
+                      "1) Start رو بزن و اجازه‌ی نمایش روی برنامه‌ها رو بده، بعد برگرد و دوباره Start بزن.\n" +
+                      "2) توی پنجره‌ی ضبط صفحه، حالت «کل صفحه» رو انتخاب کن.\n" +
+                      "3) بازی رو باز کن. حلقه‌ی صورتی رو بکش روی نقطه‌ای که می‌خوای بزنی.\n" +
+                      "4) خط صورتی مسیر توپ سفید، خط زرد مسیر توپ هدف و خط آبی انحراف توپ سفیده.\n" +
+                      "5) صحنه هر چند ثانیه یه بار اسکن می‌شه (یه سوسوی کوتاه طبیعیه)."
+
+                  val start = Button(this)
+                  start.text = "Start"
+                  start.setOnClickListener { begin() }
+
+                  val stop = Button(this)
+                  stop.text = "Stop"
+                  stop.setOnClickListener { stopService(Intent(this, CaptureService::class.java)) }
+
+                  root.addView(info)
+                  root.addView(start)
+                  root.addView(stop)
+                  setContentView(root)
+              }
+
+              private fun begin() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
+                      return
+                  }
+                  val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                  startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == reqCapture && resultCode == RESULT_OK && data != null) {
+                      val i = Intent(this, CaptureService::class.java)
+                      i.putExtra("code", resultCode)
+                      i.putExtra("data", data)
+                      startForegroundService(i)
+                      moveTaskToBack(true)
+                  }
+              }
+          }
+          POOLAIM_EOF
+      - name: Write app/src/main/java/com/example/poolaim/Physics.kt
+        run: |
+          mkdir -p app/src/main/java/com/example/poolaim
+          cat > app/src/main/java/com/example/poolaim/Physics.kt <<'POOLAIM_EOF'
+          package com.example.poolaim
+
+          import kotlin.math.hypot
+          import kotlin.math.max
+          import kotlin.math.sqrt
+
+          class Trace(
+              val pts: List<FloatArray>,
+              val ghost: FloatArray?,
+              val idx: Int,
+              val nx: Float,
+              val ny: Float,
+              val cdx: Float,
+              val cdy: Float
+          )
+
+          object Physics {
+              // b = [left, top, right, bottom] limits for ball CENTERS
+              fun trace(
+                  sx: Float, sy: Float, tx: Float, ty: Float,
+                  others: List<FloatArray>, rad: Float, b: FloatArray, maxB: Int
+              ): Trace {
+                  var px = sx
+                  var py = sy
+                  var dx = tx - sx
+                  var dy = ty - sy
+                  val len = hypot(dx, dy)
+                  val pts = ArrayList<FloatArray>()
+                  pts.add(floatArrayOf(px, py))
+                  if (len < 1e-3f) return Trace(pts, null, -1, 0f, 0f, 0f, 0f)
+                  dx /= len
+                  dy /= len
+
+                  for (i in 0..maxB) {
+                      var tW = Float.MAX_VALUE
+                      var vert = false
+                      if (dx > 1e-6f) {
+                          val t = max(0f, (b[2] - px) / dx)
+                          if (t < tW) { tW = t; vert = true }
+                      } else if (dx < -1e-6f) {
+                          val t = max(0f, (b[0] - px) / dx)
+                          if (t < tW) { tW = t; vert = true }
+                      }
+                      if (dy > 1e-6f) {
+                          val t = max(0f, (b[3] - py) / dy)
+                          if (t < tW) { tW = t; vert = false }
+                      } else if (dy < -1e-6f) {
+                          val t = max(0f, (b[1] - py) / dy)
+                          if (t < tW) { tW = t; vert = false }
+                      }
+
+                      var tB = Float.MAX_VALUE
+                      var idx = -1
+                      for (k in others.indices) {
+                          val c = others[k]
+                          val fx = px - c[0]
+                          val fy = py - c[1]
+                          val bb = fx * dx + fy * dy
+                          val disc = bb * bb - (fx * fx + fy * fy - 4f * rad * rad)
+                          if (disc >= 0f) {
+                              val t = -bb - sqrt(disc)
+                              if (t > 1e-3f && t < tB) { tB = t; idx = k }
+                          }
+                      }
+
+                      if (idx >= 0 && tB < tW) {
+                          val gx = px + dx * tB
+                          val gy = py + dy * tB
+                          pts.add(floatArrayOf(gx, gy))
+                          var nx = others[idx][0] - gx
+                          var ny = others[idx][1] - gy
+                          val nl = hypot(nx, ny)
+                          if (nl > 1e-6f) { nx /= nl; ny /= nl }
+                          val dn = dx * nx + dy * ny
+                          var cx = dx - nx * dn
+                          var cy = dy - ny * dn
+                          val cl = hypot(cx, cy)
+                          if (cl > 1e-6f) { cx /= cl; cy /= cl } else { cx = 0f; cy = 0f }
+                          return Trace(pts, floatArrayOf(gx, gy), idx, nx, ny, cx, cy)
+                      }
+
+                      if (tW == Float.MAX_VALUE) break
+                      px += dx * tW
+                      py += dy * tW
+                      pts.add(floatArrayOf(px, py))
+                      if (vert) dx = -dx else dy = -dy
+                  }
+                  return Trace(pts, null, -1, 0f, 0f, 0f, 0f)
+              }
+          }
+          POOLAIM_EOF
+      - name: Write app/src/main/java/com/example/poolaim/Detector.kt
+        run: |
+          mkdir -p app/src/main/java/com/example/poolaim
+          cat > app/src/main/java/com/example/poolaim/Detector.kt <<'POOLAIM_EOF'
+          package com.example.poolaim
+
+          class Ball(val x: Float, val y: Float, val bright: Float)
+
+          class Scene(
+              val l: Float, val t: Float, val r: Float, val b: Float,
+              val radius: Float, val balls: List<Ball>
+          )
+
+          object Detector {
+              private const val E = 2
+
+              // loose felt: any felt-like green, used for the table rectangle and its edges
+              private fun isLoose(p: Int): Boolean {
+                  val r = (p shr 16) and 255
+                  val g = (p shr 8) and 255
+                  val b = p and 255
+                  return g >= 100 && g > r + 30 && g > b + 30
+              }
+
+              // strict felt: only bright felt, dark green balls fail this test
+              private fun isStrict(p: Int): Boolean {
+                  val r = (p shr 16) and 255
+                  val g = (p shr 8) and 255
+                  val b = p and 255
+                  return g >= 115 && g > r + 45 && g > b + 45
+              }
+
+              // px: packed RGB (0xRRGGBB), size w*h
+              // Ball.bright = fraction of white pixels in the ball (0..1), the cue ball has the highest
+              fun detect(px: IntArray, w: Int, h: Int): Scene? {
+                  // 1) table rectangle from loose felt
+                  val loose = BooleanArray(w * h)
+                  val rowC = IntArray(h)
+                  val colC = IntArray(w)
+                  for (y in 0 until h) {
+                      for (x in 0 until w) {
+                          if (isLoose(px[y * w + x])) { loose[y * w + x] = true; rowC[y]++; colC[x]++ }
+                      }
+                  }
+                  val mr = rowC.max()
+                  val mc = colC.max()
+                  if (mr < 60 || mc < 60) return null
+                  var y0 = 0
+                  while (y0 < h && rowC[y0] < mr / 2) y0++
+                  var y1 = h - 1
+                  while (y1 > y0 && rowC[y1] < mr / 2) y1--
+                  var x0 = 0
+                  while (x0 < w && colC[x0] < mc / 2) x0++
+                  var x1 = w - 1
+                  while (x1 > x0 && colC[x1] < mc / 2) x1--
+                  val tw = x1 - x0 + 1
+                  val th = y1 - y0 + 1
+                  if (tw < 100 || th < 60) return null
+
+                  // 2) non-felt mask; away from the edges dark green balls count as non-felt too
+                  val ins = tw / 14
+                  val mask = BooleanArray(tw * th)
+                  for (yy in 0 until th) for (xx in 0 until tw) {
+                      val gi = (y0 + yy) * w + x0 + xx
+                      var m = !loose[gi]
+                      if (!m && xx >= ins && xx < tw - ins && yy >= ins && yy < th - ins && !isStrict(px[gi])) m = true
+                      mask[yy * tw + xx] = m
+                  }
+
+                  // 3) erosion with a (2E+1) square, removes lines up to about 4 px wide
+                  val hz = BooleanArray(tw * th)
+                  for (yy in 0 until th) for (xx in E until tw - E) {
+                      val k = yy * tw + xx
+                      var ok = true
+                      for (d in -E..E) { if (!mask[k + d]) { ok = false; break } }
+                      hz[k] = ok
+                  }
+                  val er = BooleanArray(tw * th)
+                  for (yy in E until th - E) for (xx in 0 until tw) {
+                      val k = yy * tw + xx
+                      var ok = true
+                      for (d in -E..E) { if (!hz[k + d * tw]) { ok = false; break } }
+                      er[k] = ok
+                  }
+
+                  // 4) connected components that look like circles are balls
+                  val seen = BooleanArray(tw * th)
+                  val stack = IntArray(tw * th)
+                  val cands = ArrayList<FloatArray>()
+                  for (s in 0 until tw * th) {
+                      if (!er[s] || seen[s]) continue
+                      var sp = 0
+                      stack[sp++] = s
+                      seen[s] = true
+                      var area = 0
+                      var mnX = tw
+                      var mxX = 0
+                      var mnY = th
+                      var mxY = 0
+                      var sx = 0L
+                      var sy = 0L
+                      var white = 0L
+                      while (sp > 0) {
+                          val c = stack[--sp]
+                          val cx = c % tw
+                          val cy = c / tw
+                          area++
+                          sx += cx
+                          sy += cy
+                          if (cx < mnX) mnX = cx
+                          if (cx > mxX) mxX = cx
+                          if (cy < mnY) mnY = cy
+                          if (cy > mxY) mxY = cy
+                          val p = px[(y0 + cy) * w + x0 + cx]
+                          val pr = (p shr 16) and 255
+                          val pg = (p shr 8) and 255
+                          val pb = p and 255
+                          val mn = minOf(pr, pg, pb)
+                          val mx = maxOf(pr, pg, pb)
+                          if (mn > 185 && mx - mn < 45) white++
+                          if (cx > 0 && er[c - 1] && !seen[c - 1]) { seen[c - 1] = true; stack[sp++] = c - 1 }
+                          if (cx < tw - 1 && er[c + 1] && !seen[c + 1]) { seen[c + 1] = true; stack[sp++] = c + 1 }
+                          if (cy > 0 && er[c - tw] && !seen[c - tw]) { seen[c - tw] = true; stack[sp++] = c - tw }
+                          if (cy < th - 1 && er[c + tw] && !seen[c + tw]) { seen[c + tw] = true; stack[sp++] = c + tw }
+                      }
+                      val bw = mxX - mnX + 1
+                      val bh = mxY - mnY + 1
+                      val dia = (bw + bh) / 2f + 2f * E
+                      if (dia < tw / 70f || dia > tw / 12f) continue
+                      val aspect = bw.toFloat() / bh
+                      if (aspect < 0.7f || aspect > 1.4f) continue
+                      if (area.toFloat() / (bw * bh) < 0.5f) continue
+                      cands.add(
+                          floatArrayOf(
+                              x0 + sx.toFloat() / area,
+                              y0 + sy.toFloat() / area,
+                              dia,
+                              white.toFloat() / area
+                          )
+                      )
+                  }
+                  if (cands.isEmpty()) return null
+
+                  // 5) keep blobs of a similar size, drop ones at the table edge (pockets)
+                  val med = cands.map { it[2] }.sorted()[cands.size / 2]
+                  val list = ArrayList<Ball>()
+                  for (c in cands) {
+                      if (c[2] < med * 0.7f || c[2] > med * 1.3f) continue
+                      val m = med * 0.35f
+                      if (c[0] - x0 < m || x1 - c[0] < m || c[1] - y0 < m || y1 - c[1] < m) continue
+                      list.add(Ball(c[0], c[1], c[3]))
+                  }
+                  if (list.isEmpty()) return null
+                  return Scene(x0.toFloat(), y0.toFloat(), x1.toFloat(), y1.toFloat(), med / 2f, list)
+              }
+          }
+          POOLAIM_EOF
+      - name: Write app/src/main/java/com/example/poolaim/CaptureService.kt
+        run: |
+          mkdir -p app/src/main/java/com/example/poolaim
+          cat > app/src/main/java/com/example/poolaim/CaptureService.kt <<'POOLAIM_EOF'
+          package com.example.poolaim
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.Path
+          import android.graphics.PixelFormat
+          import android.hardware.display.DisplayManager
+          import android.hardware.display.VirtualDisplay
+          import android.media.ImageReader
+          import android.media.projection.MediaProjection
+          import android.media.projection.MediaProjectionManager
+          import android.os.Build
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.util.DisplayMetrics
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.WindowManager
+
+          class OverlayView(c: Context) : View(c) {
+              var polys: List<Pair<FloatArray, Int>> = emptyList()
+              var rings: List<FloatArray> = emptyList()
+              var status: String = ""
+              private val line = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val text = Paint(Paint.ANTI_ALIAS_FLAG)
+
+              init {
+                  line.style = Paint.Style.STROKE
+                  line.strokeWidth = 6f
+                  line.strokeCap = Paint.Cap.ROUND
+                  text.color = Color.WHITE
+                  text.textSize = 34f
+                  text.setShadowLayer(4f, 0f, 0f, Color.BLACK)
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  for ((pts, col) in polys) {
+                      if (pts.size < 4) continue
+                      line.color = col
+                      val path = Path()
+                      path.moveTo(pts[0], pts[1])
+                      var i = 2
+                      while (i + 1 < pts.size) {
+                          path.lineTo(pts[i], pts[i + 1])
+                          i += 2
+                      }
+                      canvas.drawPath(path, line)
+                  }
+                  line.color = Color.WHITE
+                  for (r in rings) canvas.drawCircle(r[0], r[1], r[2], line)
+                  if (status.isNotEmpty()) canvas.drawText(status, 24f, 60f, text)
+              }
+          }
+
+          class HandleView(c: Context) : View(c) {
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+              init {
+                  p.style = Paint.Style.STROKE
+                  p.strokeWidth = 8f
+                  p.color = 0xFFFF00FF.toInt()
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  val cx = width / 2f
+                  val cy = height / 2f
+                  canvas.drawCircle(cx, cy, cx - 8f, p)
+                  canvas.drawLine(cx - 14f, cy, cx + 14f, cy, p)
+                  canvas.drawLine(cx, cy - 14f, cx, cy + 14f, p)
+              }
+          }
+
+          class CaptureService : Service() {
+              private val handler = Handler(Looper.getMainLooper())
+              private var projection: MediaProjection? = null
+              private var vdisplay: VirtualDisplay? = null
+              private var reader: ImageReader? = null
+              private var overlay: OverlayView? = null
+              private var handle: HandleView? = null
+              private var handleLp: WindowManager.LayoutParams? = null
+              private lateinit var wm: WindowManager
+              private var sw = 0
+              private var sh = 0
+              private var cw = 0
+              private var chh = 0
+              private val hs = 140
+
+              // cached scene: it is only re-scanned while the overlay is hidden, so the app never sees itself
+              private var scene: Scene? = null
+              private var cueX = 0f
+              private var cueY = 0f
+              private var others: List<FloatArray> = emptyList()
+              private var msg = "scanning..."
+              private var dragging = false
+              private var scanning = false
+              private var lastScan = 0L
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              private val loop = object : Runnable {
+                  override fun run() {
+                      try {
+                          val dm = realMetrics()
+                          if (dm.widthPixels != sw || dm.heightPixels != sh) {
+                              rebuild(dm)
+                              scene = null
+                          }
+                          // keep the frame queue empty so the next grab is always a fresh frame, never a stale one
+                          if (!scanning) reader?.acquireLatestImage()?.close()
+                          val now = SystemClock.uptimeMillis()
+                          val gap = if (scene == null) 1000L else 2500L
+                          if (!dragging && !scanning && now - lastScan > gap) {
+                              scan()
+                          } else if (!scanning) {
+                              redraw()
+                          }
+                      } catch (e: Exception) {
+                          overlay?.status = "error: " + e.message
+                          overlay?.invalidate()
+                      }
+                      handler.postDelayed(this, 50)
+                  }
+              }
+
+              @Suppress("DEPRECATION")
+              private fun realMetrics(): DisplayMetrics {
+                  val dm = DisplayMetrics()
+                  (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(dm)
+                  return dm
+              }
+
+              private fun startFg() {
+                  val chan = NotificationChannel("pa", "Pool Aim", NotificationManager.IMPORTANCE_LOW)
+                  getSystemService(NotificationManager::class.java).createNotificationChannel(chan)
+                  val n = Notification.Builder(this, "pa")
+                      .setContentTitle("Pool Aim")
+                      .setContentText("Running")
+                      .setSmallIcon(android.R.drawable.ic_menu_compass)
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                  } else {
+                      startForeground(1, n)
+                  }
+              }
+
+              @Suppress("DEPRECATION")
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent == null) { stopSelf(); return START_NOT_STICKY }
+                  startFg()
+                  val code = intent.getIntExtra("code", 0)
+                  val data = intent.getParcelableExtra<Intent>("data")
+                  if (data == null) { stopSelf(); return START_NOT_STICKY }
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                  projection = mpm.getMediaProjection(code, data)
+                  projection?.registerCallback(object : MediaProjection.Callback() {
+                      override fun onStop() { stopSelf() }
+                  }, handler)
+                  val dm = realMetrics()
+                  addViews(dm)
+                  rebuild(dm)
+                  handler.post(loop)
+                  return START_NOT_STICKY
+              }
+
+              private fun addViews(dm: DisplayMetrics) {
+                  val base = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                      WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+
+                  val lp = WindowManager.LayoutParams(
+                      dm.widthPixels, dm.heightPixels,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      base or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  lp.gravity = Gravity.TOP or Gravity.START
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                  }
+                  val ov = OverlayView(this)
+                  overlay = ov
+                  wm.addView(ov, lp)
+
+                  val hl = WindowManager.LayoutParams(
+                      hs, hs,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      base,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  hl.gravity = Gravity.TOP or Gravity.START
+                  hl.x = dm.widthPixels / 2
+                  hl.y = dm.heightPixels / 2
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      hl.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                  }
+                  handleLp = hl
+                  val hv = HandleView(this)
+                  handle = hv
+                  hv.setOnTouchListener(object : View.OnTouchListener {
+                      var ox = 0
+                      var oy = 0
+                      var dx = 0f
+                      var dy = 0f
+                      override fun onTouch(v: View, e: MotionEvent): Boolean {
+                          when (e.action) {
+                              MotionEvent.ACTION_DOWN -> {
+                                  dragging = true
+                                  ox = hl.x
+                                  oy = hl.y
+                                  dx = e.rawX
+                                  dy = e.rawY
+                              }
+                              MotionEvent.ACTION_MOVE -> {
+                                  hl.x = ox + (e.rawX - dx).toInt()
+                                  hl.y = oy + (e.rawY - dy).toInt()
+                                  wm.updateViewLayout(v, hl)
+                              }
+                              MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                  dragging = false
+                              }
+                          }
+                          return true
+                      }
+                  })
+                  wm.addView(hv, hl)
+              }
+
+              private fun rebuild(dm: DisplayMetrics) {
+                  sw = dm.widthPixels
+                  sh = dm.heightPixels
+                  cw = sw / 2
+                  chh = sh / 2
+                  reader?.close()
+                  val r = ImageReader.newInstance(cw, chh, PixelFormat.RGBA_8888, 3)
+                  reader = r
+                  if (vdisplay == null) {
+                      vdisplay = projection?.createVirtualDisplay(
+                          "pa", cw, chh, dm.densityDpi,
+                          DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                          r.surface, null, handler
+                      )
+                  } else {
+                      vdisplay?.resize(cw, chh, dm.densityDpi)
+                      vdisplay?.surface = r.surface
+                  }
+                  val ov = overlay
+                  val lp = ov?.layoutParams as? WindowManager.LayoutParams
+                  if (ov != null && lp != null) {
+                      lp.width = sw
+                      lp.height = sh
+                      wm.updateViewLayout(ov, lp)
+                  }
+                  val hv = handle
+                  val hl = handleLp
+                  if (hv != null && hl != null) {
+                      hl.x = sw / 2
+                      hl.y = sh / 2
+                      wm.updateViewLayout(hv, hl)
+                  }
+              }
+
+              // hide our own views, wait for a clean frame, detect, then show them again
+              private fun scan() {
+                  if (scanning) return
+                  scanning = true
+                  overlay?.visibility = View.INVISIBLE
+                  handle?.visibility = View.INVISIBLE
+                  handler.postDelayed({
+                      try {
+                          grab()
+                      } catch (e: Exception) {
+                          scene = null
+                          msg = "error: " + e.message
+                      }
+                      overlay?.visibility = View.VISIBLE
+                      handle?.visibility = View.VISIBLE
+                      lastScan = SystemClock.uptimeMillis()
+                      scanning = false
+                      redraw()
+                  }, 300)
+              }
+
+              private fun grab() {
+                  val img = reader?.acquireLatestImage()
+                  if (img == null) {
+                      if (scene == null) msg = "waiting for frame"
+                      return
+                  }
+                  val w = img.width
+                  val h = img.height
+                  val plane = img.planes[0]
+                  val rs = plane.rowStride
+                  val ps = plane.pixelStride
+                  val buf = plane.buffer
+                  val bytes = ByteArray(buf.remaining())
+                  buf.get(bytes)
+                  img.close()
+
+                  val px = IntArray(w * h)
+                  for (y in 0 until h) {
+                      var idx = y * rs
+                      val row = y * w
+                      for (x in 0 until w) {
+                          px[row + x] = ((bytes[idx].toInt() and 255) shl 16) or
+                              ((bytes[idx + 1].toInt() and 255) shl 8) or
+                              (bytes[idx + 2].toInt() and 255)
+                          idx += ps
+                      }
+                  }
+
+                  val sc = Detector.detect(px, w, h)
+                  if (sc == null) {
+                      scene = null
+                      msg = "table not found"
+                      return
+                  }
+                  var cue: Ball? = null
+                  for (b in sc.balls) if (cue == null || b.bright > cue.bright) cue = b
+                  if (cue == null || cue.bright < 0.4f) {
+                      scene = null
+                      msg = "cue ball not found (balls: " + sc.balls.size + ")"
+                      return
+                  }
+                  val list = ArrayList<FloatArray>()
+                  for (b in sc.balls) if (b !== cue) list.add(floatArrayOf(b.x, b.y))
+                  cueX = cue.x
+                  cueY = cue.y
+                  others = list
+                  scene = sc
+                  msg = "balls: " + sc.balls.size
+              }
+
+              // cheap: only physics + drawing, uses the cached scene and the current handle position
+              private fun redraw() {
+                  val ov = overlay ?: return
+                  val hl = handleLp ?: return
+                  val sc = scene
+                  if (sc == null) {
+                      ov.polys = emptyList()
+                      ov.rings = emptyList()
+                      ov.status = msg
+                      ov.invalidate()
+                      return
+                  }
+                  val k = cw.toFloat() / sw
+                  val ax = (hl.x + hs / 2f) * k
+                  val ay = (hl.y + hs / 2f) * k
+                  val rad = sc.radius
+                  val bounds = floatArrayOf(sc.l + rad, sc.t + rad, sc.r - rad, sc.b - rad)
+                  val tr = Physics.trace(cueX, cueY, ax, ay, others, rad, bounds, 4)
+
+                  fun scr(l: List<FloatArray>): FloatArray {
+                      val o = FloatArray(l.size * 2)
+                      for (i in l.indices) {
+                          o[i * 2] = l[i][0] / k
+                          o[i * 2 + 1] = l[i][1] / k
+                      }
+                      return o
+                  }
+
+                  val polys = ArrayList<Pair<FloatArray, Int>>()
+                  val rings = ArrayList<FloatArray>()
+                  polys.add(Pair(scr(tr.pts), 0xFFFF00FF.toInt()))
+                  val g = tr.ghost
+                  if (g != null && tr.idx >= 0) {
+                      rings.add(floatArrayOf(g[0] / k, g[1] / k, rad / k))
+                      val t = others[tr.idx]
+                      val tp = Physics.trace(t[0], t[1], t[0] + tr.nx, t[1] + tr.ny, emptyList(), rad, bounds, 1)
+                      polys.add(Pair(scr(tp.pts), 0xFFFFEB3B.toInt()))
+                      val cp = Physics.trace(g[0], g[1], g[0] + tr.cdx, g[1] + tr.cdy, emptyList(), rad, bounds, 1)
+                      polys.add(Pair(scr(cp.pts), 0xFF00E5FF.toInt()))
+                  }
+                  ov.polys = polys
+                  ov.rings = rings
+                  ov.status = msg
+                  ov.invalidate()
+              }
+
+              override fun onDestroy() {
+                  handler.removeCallbacksAndMessages(null)
+                  try { overlay?.let { wm.removeView(it) } } catch (e: Exception) { }
+                  try { handle?.let { wm.removeView(it) } } catch (e: Exception) { }
+                  vdisplay?.release()
+                  reader?.close()
+                  projection?.stop()
+                  super.onDestroy()
+              }
+          }
+          POOLAIM_EOF
+      - name: Accept Android licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build
+        run: gradle assembleDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PoolAim-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
