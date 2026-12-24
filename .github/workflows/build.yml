@@ -54,8 +54,8 @@ jobs:
                   applicationId = "com.example.poolaim"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 50
-                  versionName = "3.0"
+                  versionCode = 52
+                  versionName = "3.2"
               }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
@@ -108,16 +108,14 @@ jobs:
           import android.widget.ScrollView
           import android.widget.SeekBar
           import android.widget.TextView
-          import android.content.ClipData
-          import android.content.ClipboardManager
           import android.widget.Toast
           class MainActivity : Activity() {
               private val reqCapture = 1
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   val p0 = getSharedPreferences("pa", MODE_PRIVATE)
-                  if (p0.getInt("ver", 0) != 35) {
-                      p0.edit().remove("k").remove("c").putInt("ver", 35).apply()
+                  if (p0.getInt("ver", 0) != 37) {
+                      p0.edit().remove("k").remove("c").remove("auto").putInt("ver", 37).apply()
                   }
                   val root = LinearLayout(this)
                   root.orientation = LinearLayout.VERTICAL
@@ -126,12 +124,12 @@ jobs:
                   val info = TextView(this)
                   info.textSize = 16f
                   info.text = "راهنما:\n" +
-                      "1) دکمه Start را بزنید و دسترسی Overlay و ضبط کل صفحه را تایید کنید.\n" +
-                      "2) وارد بازی شوید؛ خطوط به صورت خودکار با خط سفید بازی هماهنگ می‌شوند:\n" +
-                      "   • خط صورتی: مسیر توپ سفید\n" +
-                      "   • خط زرد: مسیر توپ هدف بعد از برخورد\n" +
-                      "   • خط فیروزه‌ای: مسیر برگشت توپ سفید\n" +
-                      "3) در صورت نیاز می‌توانید از پنل تنظیمات ضخامت و تعداد بازتاب‌ها را تغییر دهید."
+                      "1) Start را بزن و دسترسی‌ها را تایید کن.\n" +
+                      "2) کالیبراسیون (مهم):\n" +
+                      "   • حالت عیب‌یاب را روشن کن: حلقه سفید باید دقیقاً دور توپ سفید بیفتد.\n" +
+                      "   • با اسلایدرهای ox/oy صلیب سبز را دقیقاً وسط حلقه صورتی بیاور.\n" +
+                      "   • از این به بعد خط صورتی همان مسیر واقعی توپ سفید است.\n" +
+                      "3) حلقه صورتی را روی توپ هدف بگذار؛ خط زرد مسیر توپ هدف و خط فیروزه‌ای مسیر برگشت توپ سفید است."
                   val start = Button(this)
                   start.text = "Start"
                   start.setOnClickListener { begin() }
@@ -146,21 +144,23 @@ jobs:
                   panel.visibility = View.GONE
                   slider(panel, "ضخامت خطوط", "lw", 1f, 10f, 4f)
                   sliderInt(panel, "تعداد برگشت باند", "bounces", 0, 6, 3)
-                  slider(panel, "تنظیم ریز زاویه باند (درجه)", "trim", -4f, 4f, 0f)
+                  slider(panel, "تنظیم زاویه باند (trim)", "trim", -4f, 4f, 0f)
                   slider(panel, "فاصله لبه میز (inset)", "inset", -15f, 15f, 0f)
-                  
-                  val modeBtn = Button(this)
-                  fun showMode() { modeBtn.text = if (p0.getInt("auto", 1) == 1) "حالت: خودکار (هوشمند با خط بازی)" else "حالت: دستی (حلقه صورتی)" }
-                  showMode()
-                  modeBtn.setOnClickListener {
-                      val cur = p0.getInt("auto", 1)
-                      p0.edit().putInt("auto", if (cur == 1) 0 else 1).apply()
-                      showMode()
+                  slider(panel, "سرعت جابجایی حلقه", "sens", 0.3f, 3f, 1f)
+                  slider(panel, "شیفت افقی تصویر (ox)", "ox", -30f, 30f, 0f)
+                  slider(panel, "شیفت عمودی تصویر (oy)", "oy", -30f, 30f, 0f)
+                  val dbgBtn = Button(this)
+                  fun showDbg() { dbgBtn.text = if (p0.getInt("debug", 0) == 1) "عیب‌یاب: روشن" else "عیب‌یاب: خاموش" }
+                  showDbg()
+                  dbgBtn.setOnClickListener {
+                      val cur = p0.getInt("debug", 0)
+                      p0.edit().putInt("debug", if (cur == 1) 0 else 1).apply()
+                      showDbg()
+                      Toast.makeText(this, "حلقه سفید = توپ سفید دتکت‌شده، صلیب = نقطه هدف", Toast.LENGTH_LONG).show()
                   }
-                  panel.addView(modeBtn)
-                  
+                  panel.addView(dbgBtn)
                   val linesBtn = Button(this)
-                  fun showLines() { linesBtn.text = if (p0.getInt("show_extra", 1) == 1) "خطوط هدف و انحراف: روشن" else "خطوط هدف و انحراف: خاموش" }
+                  fun showLines() { linesBtn.text = if (p0.getInt("show_extra", 1) == 1) "خطوط زرد و فیروزه‌ای: روشن" else "خطوط زرد و فیروزه‌ای: خاموش" }
                   showLines()
                   linesBtn.setOnClickListener {
                       val cur = p0.getInt("show_extra", 1)
@@ -168,10 +168,9 @@ jobs:
                       showLines()
                   }
                   panel.addView(linesBtn)
-
                   root.addView(panel)
                   val plus = Button(this)
-                  plus.text = "+ تنظیمات پیشرفته"
+                  plus.text = "+ تنظیمات"
                   plus.setOnClickListener {
                       panel.visibility = if (panel.visibility == View.GONE) View.VISIBLE else View.GONE
                   }
@@ -582,7 +581,6 @@ jobs:
                   if (x1 - seamR > maxOff) seamR = x1 - fbOff
                   if (seamT - y0 > maxOff) seamT = y0 + fbOff
                   if (y1 - seamB > maxOff) seamB = y1 - fbOff
-
                   val blk = 32
                   val nbx = (tw + blk - 1) / blk
                   val nby = (th + blk - 1) / blk
@@ -702,8 +700,6 @@ jobs:
                       val bh = mxY - mnY + 1
                       val dia = (bw + bh) / 2f + 2f * E
                       val aspect = bw.toFloat() / bh
-                      
-                      // CUE BALL RECOVERY (handles cue stick attachment)
                       if (white >= 45) {
                           val wBw = wMxX - wMnX + 1
                           val wBh = wMxY - wMnY + 1
@@ -716,7 +712,6 @@ jobs:
                               continue
                           }
                       }
-                      
                       val single = dia >= tw / 24f && dia <= tw / 11f &&
                           aspect >= 0.7f && aspect <= 1.4f &&
                           area.toFloat() / (bw * bh) >= 0.58f && area >= 50
@@ -728,8 +723,6 @@ jobs:
                       val bcy = (mnY + mxY) / 2f
                       val candX = x0 + 0.75f * (sx.toFloat() / area) + 0.25f * bcx
                       val candY = y0 + 0.75f * (sy.toFloat() / area) + 0.25f * bcy
-                      
-                      // REJECT HOLLOW GHOST RINGS / UI CIRCLES
                       var innerFelt = 0
                       val checkR = (dia / 4f).toInt()
                       var totalChecked = 0
@@ -746,7 +739,6 @@ jobs:
                           }
                       }
                       if (totalChecked > 0 && innerFelt.toFloat() / totalChecked > 0.35f) continue
-
                       cands.add(floatArrayOf(candX, candY, dia, white.toFloat() / area, area.toFloat(), colored.toFloat() / area))
                   }
                   if (cands.isEmpty()) return null
@@ -802,10 +794,6 @@ jobs:
           import android.view.MotionEvent
           import android.view.View
           import android.view.WindowManager
-          import kotlin.math.atan2
-          import kotlin.math.cos
-          import kotlin.math.sin
-          import kotlin.math.PI
           class OverlayView(c: Context) : View(c) {
               var mainPts: FloatArray = FloatArray(0)
               var targetPts: FloatArray = FloatArray(0)
@@ -814,7 +802,11 @@ jobs:
               var ballRad: Float = 20f
               var lw = 4f
               var showExtra = true
-              
+              var debugMode = false
+              var cueRing: FloatArray? = null
+              var othersRing: FloatArray = FloatArray(0)
+              var aimCross: FloatArray? = null
+              var tableRect: FloatArray? = null
               private val pinkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                   style = Paint.Style.STROKE
                   strokeCap = Paint.Cap.ROUND
@@ -834,13 +826,21 @@ jobs:
                   style = Paint.Style.STROKE
                   color = 0xAAFF00FF.toInt()
               }
-
+              private val dbgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  style = Paint.Style.STROKE
+                  strokeWidth = 2f
+                  color = 0xFFFFFFFF.toInt()
+              }
+              private val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  style = Paint.Style.STROKE
+                  strokeWidth = 3f
+                  color = 0xFF00FF88.toInt()
+              }
               override fun onDraw(canvas: Canvas) {
                   pinkPaint.strokeWidth = lw
                   yellowPaint.strokeWidth = lw * 0.9f
                   cyanPaint.strokeWidth = lw * 0.9f
                   ghostPaint.strokeWidth = maxOf(2f, lw * 0.6f)
-                  
                   fun drawPoly(pts: FloatArray, paint: Paint) {
                       if (pts.size < 4) return
                       val path = Path()
@@ -852,9 +852,26 @@ jobs:
                       }
                       canvas.drawPath(path, paint)
                   }
-                  
+                  if (debugMode) {
+                      tableRect?.let { t ->
+                          canvas.drawLine(t[0], t[1], t[2], t[1], dbgPaint)
+                          canvas.drawLine(t[2], t[1], t[2], t[3], dbgPaint)
+                          canvas.drawLine(t[2], t[3], t[0], t[3], dbgPaint)
+                          canvas.drawLine(t[0], t[3], t[0], t[1], dbgPaint)
+                      }
+                      var i = 0
+                      while (i + 2 < othersRing.size) {
+                          canvas.drawCircle(othersRing[i], othersRing[i + 1], othersRing[i + 2], dbgPaint)
+                          i += 3
+                      }
+                      cueRing?.let { canvas.drawCircle(it[0], it[1], it[2], dbgPaint) }
+                      aimCross?.let { a ->
+                          val s = 22f
+                          canvas.drawLine(a[0] - s, a[1], a[0] + s, a[1], crossPaint)
+                          canvas.drawLine(a[0], a[1] - s, a[0], a[1] + s, crossPaint)
+                      }
+                  }
                   drawPoly(mainPts, pinkPaint)
-                  
                   if (showExtra) {
                       drawPoly(targetPts, yellowPaint)
                       drawPoly(cueDeflectPts, cyanPaint)
@@ -878,8 +895,7 @@ jobs:
           }
           class ScanResult(
               val fresh: Boolean, val ok: Boolean, val scene: Scene?,
-              val cx: Float, val cy: Float, val cr: Float, val others: List<FloatArray>,
-              val aimX: Float = 0f, val aimY: Float = 0f, val hasAim: Boolean = false
+              val cx: Float, val cy: Float, val cr: Float, val others: List<FloatArray>
           )
           class CaptureService : Service() {
               private val handler = Handler(Looper.getMainLooper())
@@ -897,14 +913,10 @@ jobs:
               private var scene: Scene? = null
               private var cueX = 0f; private var cueY = 0f; private var cueR = 0f
               private var others: List<FloatArray> = emptyList()
-              private var aimX = 0f; private var aimY = 0f; private var hasAim = false
-              private var smoothAimAngle = 0.0
-              private var hasSmoothAim = false
               private var dragging = false
               private var scanning = false
               private var lastScan = 0L
               private var fails = 0
-              private var pending: ScanResult? = null
               private val worker = HandlerThread("pa-scan").also { it.start() }
               private val bg = Handler(worker.looper)
               private var loopRunning = false
@@ -912,7 +924,6 @@ jobs:
               private var loopCount = 0
               private var cachedOverlayLoc = IntArray(2) { 0 }
               private var overlayLocCached = false
-
               override fun onBind(intent: Intent?): IBinder? = null
               private val loop = object : Runnable {
                   override fun run() {
@@ -923,12 +934,11 @@ jobs:
                               if (dm.widthPixels != sw || dm.heightPixels != sh) {
                                   rebuild(dm)
                                   scene = null
-                                  pending = null
                                   overlayLocCached = false
                               }
                           }
                           val now = SystemClock.uptimeMillis()
-                          if (!scanning && !rebuilding && now - lastScan > 50L) {
+                          if (!scanning && !rebuilding && now - lastScan > 60L) {
                               scan()
                           }
                           redraw()
@@ -1101,25 +1111,6 @@ jobs:
                   fails = 0
                   val cur = scene
                   val movedFar = cur != null && dist(cueX, cueY, res.cx, res.cy) > 20f
-                  
-                  if (res.hasAim) {
-                      val newA = atan2((res.aimY - res.cy).toDouble(), (res.aimX - res.cx).toDouble())
-                      if (!hasSmoothAim || movedFar) {
-                          smoothAimAngle = newA
-                          hasSmoothAim = true
-                      } else {
-                          var diff = newA - smoothAimAngle
-                          while (diff > PI) diff -= 2 * PI
-                          while (diff < -PI) diff += 2 * PI
-                          smoothAimAngle += diff * 0.45
-                      }
-                      aimX = res.cx + cos(smoothAimAngle).toFloat() * 120f
-                      aimY = res.cy + sin(smoothAimAngle).toFloat() * 120f
-                      hasAim = true
-                  } else {
-                      hasAim = false
-                  }
-                  
                   if (cur == null || movedFar) {
                       scene = res.scene
                       cueX = res.cx; cueY = res.cy; cueR = res.cr
@@ -1161,8 +1152,6 @@ jobs:
                   }
                   val sc = Detector.detect(px, w, h)
                       ?: return ScanResult(true, false, null, 0f, 0f, 0f, emptyList())
-
-                  // BULLETPROOF CUE BALL SELECTION
                   var cue: Ball? = null
                   var bestScore = -1f
                   for (b in sc.balls) {
@@ -1178,66 +1167,44 @@ jobs:
                           if (b.bright > bestScore) { bestScore = b.bright; cue = b }
                       }
                   }
-                  if (cue == null) return ScanResult(true, false, null, 0f, 0f, 0f, emptyList())
-
-                  // ACCURATE 360-DEGREE AUTO-AIM SCANNER
-                  var aimXv = 0f; var aimYv = 0f; var aimFound = false
-                  val cr = cue.radius
-                  fun isWhiteRay(x: Int, y: Int): Boolean {
-                      if (x < 0 || y < 0 || x >= w || y >= h) return false
-                      return Detector.isWhitePixel(px[y * w + x])
-                  }
-                  fun rayScore(ang: Double): Float {
-                      val dx = cos(ang)
-                      val dy = sin(ang)
-                      val step = maxOf(1f, cr * 0.08f)
-                      var t = cr * 1.15f
-                      var runLen = 0f
-                      var gap = 0f
-                      while (t < cr * 11f) {
-                          val cxp = cue.x + dx.toFloat() * t
-                          val cyp = cue.y + dy.toFloat() * t
-                          var hits = 0
-                          for (o in -1..1) {
-                              val qx = (cxp - dy.toFloat() * o * 1.5f).toInt()
-                              val qy = (cyp + dx.toFloat() * o * 1.5f).toInt()
-                              if (isWhiteRay(qx, qy)) hits++
+                  val c0 = cue ?: return ScanResult(true, false, null, 0f, 0f, 0f, emptyList())
+                  // SUBPIXEL CUE-CENTRE REFINEMENT: centroid of white pixels inside a
+                  // window of exactly the ball radius. The attached stick lives OUTSIDE
+                  // the ball disc, so weighting only the disc area kills its bias; the
+                  // shaded bottom rim is included via the softer mn>140 threshold.
+                  var rxF = c0.x
+                  var ryF = c0.y
+                  run {
+                      val R = c0.radius
+                      var sx = 0.0; var sy = 0.0; var n = 0
+                      val x0 = maxOf(0, (rxF - R).toInt())
+                      val x1 = minOf(w - 1, (rxF + R).toInt())
+                      val y0 = maxOf(0, (ryF - R).toInt())
+                      val y1 = minOf(h - 1, (ryF + R).toInt())
+                      for (yy in y0..y1) {
+                          for (xx in x0..x1) {
+                              val ddx = xx - rxF
+                              val ddy = yy - ryF
+                              if (ddx * ddx + ddy * ddy <= R * R) {
+                                  val p = px[yy * w + xx]
+                                  val pr = (p shr 16) and 255
+                                  val pg = (p shr 8) and 255
+                                  val pb = p and 255
+                                  val mn = minOf(pr, pg, pb)
+                                  val mx = maxOf(pr, pg, pb)
+                                  if (mn > 140 && mx - mn < 60) { sx += xx; sy += yy; n++ }
+                              }
                           }
-                          if (hits > 0) { runLen += step; gap = 0f } else {
-                              gap += step
-                              if (runLen == 0f && gap > cr * 0.6f) break
-                              if (runLen > 0f && gap > step * 3.5f) break
-                          }
-                          t += step
                       }
-                      return runLen
-                  }
-                  var bestA = 0.0
-                  var bestS = 0f
-                  var ai = 0
-                  while (ai < 360) {
-                      val radA = Math.toRadians(ai.toDouble())
-                      val s = rayScore(radA)
-                      if (s > bestS) { bestS = s; bestA = radA }
-                      ai += 2
-                  }
-                  if (bestS > cr * 1.4f) {
-                      val baseA = bestA
-                      var off = -2.0
-                      while (off <= 2.0) {
-                          val radA = baseA + Math.toRadians(off)
-                          val s = rayScore(radA)
-                          if (s > bestS) { bestS = s; bestA = radA }
-                          off += 0.2
+                      if (n >= 30) {
+                          rxF = (sx / n).toFloat()
+                          ryF = (sy / n).toFloat()
                       }
-                      aimXv = cue.x + cos(bestA).toFloat() * cr * 8f
-                      aimYv = cue.y + sin(bestA).toFloat() * cr * 8f
-                      aimFound = true
                   }
-
+                  val cueF = Ball(rxF, ryF, c0.bright, c0.radius, c0.colFrac)
                   val list = ArrayList<FloatArray>()
-                  for (b in sc.balls) if (b !== cue) list.add(floatArrayOf(b.x, b.y, b.radius))
-                  return ScanResult(true, true, sc, cue.x, cue.y, cue.radius, list, aimXv, aimYv, aimFound)
+                  for (b in sc.balls) if (b !== c0) list.add(floatArrayOf(b.x, b.y, b.radius))
+                  return ScanResult(true, true, sc, cueF.x, cueF.y, cueF.radius, list)
               }
               private fun redraw() {
                   val ov = overlay ?: return
@@ -1248,6 +1215,10 @@ jobs:
                       ov.targetPts = FloatArray(0)
                       ov.cueDeflectPts = FloatArray(0)
                       ov.ghostBall = null
+                      ov.cueRing = null
+                      ov.othersRing = FloatArray(0)
+                      ov.aimCross = null
+                      ov.tableRect = null
                       ov.invalidate()
                       return
                   }
@@ -1261,37 +1232,36 @@ jobs:
                       overlayLocCached = true
                   }
                   val ol = cachedOverlayLoc
+                  val ox = prefs.getFloat("ox", 0f)
+                  val oy = prefs.getFloat("oy", 0f)
                   val hp = IntArray(2)
                   hv.getLocationOnScreen(hp)
-                  var ax = (hp[0] + hs / 2f) * kx
-                  var ay = (hp[1] + hs / 2f) * ky
-                  val useAuto = hasAim && prefs.getInt("auto", 1) == 1
-                  if (useAuto) { ax = aimX; ay = aimY }
-                  hv.visibility = if (useAuto) View.GONE else View.VISIBLE
-
+                  val ax = (hp[0] + hs / 2f) * kx
+                  val ay = (hp[1] + hs / 2f) * ky
+                  hv.visibility = View.VISIBLE
                   val rad = if (cueR > 0f) cueR else sc.radius
                   Physics.trim = prefs.getFloat("trim", 0f)
                   val inset = prefs.getFloat("inset", 0f)
                   val bounces = prefs.getInt("bounces", 3).coerceIn(0, 6)
                   ov.lw = prefs.getFloat("lw", 4f).coerceIn(1f, 10f)
                   ov.showExtra = prefs.getInt("show_extra", 1) == 1
+                  ov.debugMode = prefs.getInt("debug", 0) == 1
                   ov.ballRad = rad / kx
-
+                  fun sx2(v: Float) = v / kx - ol[0] + ox
+                  fun sy2(v: Float) = v / ky - ol[1] + oy
                   val bounds = floatArrayOf(sc.l + rad + inset, sc.t + rad + inset, sc.r - rad - inset, sc.b - rad - inset)
                   val tr = Physics.trace(cueX, cueY, ax, ay, others, rad, bounds, bounces)
-                  
                   fun toScreen(pts: List<FloatArray>): FloatArray {
                       val o = FloatArray(pts.size * 2)
                       for (i in pts.indices) {
-                          o[i * 2] = pts[i][0] / kx - ol[0]
-                          o[i * 2 + 1] = pts[i][1] / ky - ol[1]
+                          o[i * 2] = sx2(pts[i][0])
+                          o[i * 2 + 1] = sy2(pts[i][1])
                       }
                       return o
                   }
-                  
                   ov.mainPts = toScreen(tr.pts)
                   if (tr.ghost != null && tr.idx >= 0 && tr.idx < others.size) {
-                      ov.ghostBall = floatArrayOf(tr.ghost[0] / kx - ol[0], tr.ghost[1] / ky - ol[1])
+                      ov.ghostBall = floatArrayOf(sx2(tr.ghost[0]), sy2(tr.ghost[1]))
                       val targetBall = others[tr.idx]
                       val targetTrace = Physics.traceRayOnly(targetBall[0], targetBall[1], tr.nx, tr.ny, bounds, bounces)
                       ov.targetPts = toScreen(targetTrace)
@@ -1301,6 +1271,23 @@ jobs:
                       ov.ghostBall = null
                       ov.targetPts = FloatArray(0)
                       ov.cueDeflectPts = FloatArray(0)
+                  }
+                  if (ov.debugMode) {
+                      ov.cueRing = floatArrayOf(sx2(cueX), sy2(cueY), rad / kx)
+                      val ob = FloatArray(others.size * 3)
+                      for (i in others.indices) {
+                          ob[i * 3] = sx2(others[i][0])
+                          ob[i * 3 + 1] = sy2(others[i][1])
+                          ob[i * 3 + 2] = others[i][2] / kx
+                      }
+                      ov.othersRing = ob
+                      ov.aimCross = floatArrayOf(sx2(ax), sy2(ay))
+                      ov.tableRect = floatArrayOf(sx2(sc.l), sy2(sc.t), sx2(sc.r), sy2(sc.b))
+                  } else {
+                      ov.cueRing = null
+                      ov.othersRing = FloatArray(0)
+                      ov.aimCross = null
+                      ov.tableRect = null
                   }
                   ov.invalidate()
               }
