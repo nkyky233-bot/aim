@@ -1,0 +1,1923 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: build
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Write settings.gradle.kts
+        run: |
+          cat > settings.gradle.kts <<'POOLAIM_EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "PoolAim"
+          include(":app")
+          POOLAIM_EOF
+      - name: Write build.gradle.kts
+        run: |
+          cat > build.gradle.kts <<'POOLAIM_EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          POOLAIM_EOF
+      - name: Write gradle.properties
+        run: |
+          cat > gradle.properties <<'POOLAIM_EOF'
+          org.gradle.jvmargs=-Xmx3g
+          POOLAIM_EOF
+      - name: Write app/build.gradle.kts
+        run: |
+          mkdir -p app
+          cat > app/build.gradle.kts <<'POOLAIM_EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.poolaim"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.poolaim"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 69
+                  versionName = "2.33"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          POOLAIM_EOF
+      - name: Write app/src/main/AndroidManifest.xml
+        run: |
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'POOLAIM_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <application
+                  android:label="Pool Aim"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".CaptureService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaProjection" />
+              </application>
+          </manifest>
+          POOLAIM_EOF
+      - name: Write app/src/main/java/com/example/poolaim/MainActivity.kt
+        run: |
+          mkdir -p $(dirname app/src/main/java/com/example/poolaim/MainActivity.kt)
+          cat > app/src/main/java/com/example/poolaim/MainActivity.kt <<'POOLAIM_EOF_MAINACTIVITY_KT'
+          package com.example.poolaim
+
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.media.projection.MediaProjectionManager
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.SeekBar
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+              private val reqCapture = 1
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val p0 = getSharedPreferences("pa", MODE_PRIVATE)
+                  if (p0.getInt("ver", 0) != 32) {
+                      p0.edit().remove("k").remove("c").putInt("ver", 32).apply()
+                  }
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.gravity = Gravity.CENTER
+                  root.setPadding(48, 48, 48, 48)
+
+                  val info = TextView(this)
+                  info.textSize = 16f
+                  info.text = "راهنما:\n" +
+                      "1) Start رو بزن و اجازه‌ی نمایش روی برنامه‌ها رو بده، بعد برگرد و دوباره Start بزن.\n" +
+                      "2) توی پنجره‌ی ضبط صفحه، حالت «کل صفحه» رو انتخاب کن.\n" +
+                      "3) بازی رو باز کن. حلقه‌ی صورتی رو با انگشت بکش روی جایی که می‌خوای توپ سفید بره (مثلاً وسط توپ هدف). خط صورتی مسیر توپ سفیده.\n" +
+                      "4) با دکمه‌ی + تنظیمات خط صورتی رو عوض کن."
+
+                  val start = Button(this)
+                  start.text = "Start"
+                  start.setOnClickListener { begin() }
+
+                  val stop = Button(this)
+                  stop.text = "Stop"
+                  stop.setOnClickListener { stopService(Intent(this, CaptureService::class.java)) }
+
+                  root.addView(info)
+                  root.addView(start)
+                  root.addView(stop)
+
+                  val panel = LinearLayout(this)
+                  panel.orientation = LinearLayout.VERTICAL
+                  panel.visibility = View.GONE
+                  slider(panel, "ضخامت خط صورتی", "lw", 1f, 12f, 4f)
+                  sliderInt(panel, "تعداد برگشت خط", "bounces", 0, 8, 4)
+                  slider(panel, "تنظیم ریز برگشت (درجه)", "trim", -3f, 3f, 0f)
+                  slider(panel, "سرعت حرکت حلقه", "sens", 0.3f, 3f, 1f)
+                  slider(panel, "inset لبه‌ی میز (پیکسل)", "inset", -20f, 20f, 0f)
+
+          // v2.21: auto/manual mode button deleted (user choice:
+          // only manual pink-ring aiming remains).
+                    root.addView(panel)
+
+                  val plus = Button(this)
+                  plus.text = "+ تنظیمات خط صورتی"
+                  plus.setOnClickListener {
+                      panel.visibility = if (panel.visibility == View.GONE) View.VISIBLE else View.GONE
+                  }
+                  root.addView(plus)
+
+                  val reset = Button(this)
+                  reset.text = "Reset"
+                  reset.setOnClickListener {
+                      getSharedPreferences("pa", MODE_PRIVATE).edit().clear().apply()
+                      recreate()
+                  }
+                  root.addView(reset)
+
+                  val sv = ScrollView(this)
+                  sv.addView(root)
+                  setContentView(sv)
+              }
+
+              private fun slider(root: LinearLayout, title: String, key: String, min: Float, max: Float, def: Float) {
+                  val prefs = getSharedPreferences("pa", MODE_PRIVATE)
+                  val label = TextView(this)
+                  val bar = SeekBar(this)
+                  bar.max = 200
+                  val cur = prefs.getFloat(key, def)
+                  bar.progress = Math.round((cur - min) / (max - min) * 200f)
+                  label.text = title + ": " + String.format("%.2f", cur)
+                  bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                          val v = min + (max - min) * p / 200f
+                          label.text = title + ": " + String.format("%.2f", v)
+                          if (fromUser) prefs.edit().putFloat(key, v).apply()
+                      }
+                      override fun onStartTrackingTouch(s: SeekBar?) {}
+                      override fun onStopTrackingTouch(s: SeekBar?) {}
+                  })
+                  root.addView(label)
+                  root.addView(bar)
+              }
+
+              private fun sliderInt(root: LinearLayout, title: String, key: String, min: Int, max: Int, def: Int) {
+                  val prefs = getSharedPreferences("pa", MODE_PRIVATE)
+                  val label = TextView(this)
+                  val bar = SeekBar(this)
+                  bar.max = max - min
+                  val cur = prefs.getInt(key, def).coerceIn(min, max)
+                  bar.progress = cur - min
+                  label.text = title + ": " + cur
+                  bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                          val v = min + p
+                          label.text = title + ": " + v
+                          if (fromUser) prefs.edit().putInt(key, v).apply()
+                      }
+                      override fun onStartTrackingTouch(s: SeekBar?) {}
+                      override fun onStopTrackingTouch(s: SeekBar?) {}
+                  })
+                  root.addView(label)
+                  root.addView(bar)
+              }
+
+              private fun begin() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
+                      return
+                  }
+                  val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                  startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == reqCapture && resultCode == RESULT_OK && data != null) {
+                      val i = Intent(this, CaptureService::class.java)
+                      i.putExtra("code", resultCode)
+                      i.putExtra("data", data)
+                      startForegroundService(i)
+                      moveTaskToBack(true)
+                  }
+              }
+          }
+          POOLAIM_EOF_MAINACTIVITY_KT
+      - name: Write app/src/main/java/com/example/poolaim/Physics.kt
+        run: |
+          mkdir -p $(dirname app/src/main/java/com/example/poolaim/Physics.kt)
+          cat > app/src/main/java/com/example/poolaim/Physics.kt <<'POOLAIM_EOF_PHYSICS_KT'
+          package com.example.poolaim
+
+          import kotlin.math.abs
+          import kotlin.math.hypot
+          import kotlin.math.max
+          import kotlin.math.sqrt
+
+          class Trace(
+              val pts: List<FloatArray>,
+              val ghost: FloatArray?,
+              val idx: Int,
+              val nx: Float,
+              val ny: Float,
+              val cdx: Float,
+              val cdy: Float
+          )
+
+          object Physics {
+              // In Plato shot power does NOT change the trajectory - only the angle
+              // matters. Cushion model: tan(out) = K * tan(in) - C (from the normal).
+              // v1.9: measured on a real shot (in ~42deg, actual out ~25-29deg), so the
+              // rebound is much flatter than a mirror: K ~= 0.62, C = 0. Fine-tune +/-0.05
+              // with the slider after single-cushion test shots.
+              // v1.22: MEASURED from two clean single-cushion shots (angles from the
+              // cushion normal, tan(out) = K*tan(in) - C):
+              //   shot A (user red-line photo): in 34.1deg (tan .676) -> actual out
+              //     26.5deg (tan .499); drawn pink was a perfect mirror (34.1deg).
+              //   shot B (01:55 trio): in 46.5deg (tan 1.053) -> actual out 44.4deg
+              //     (tan .978), measured contact->ball-mid-flight/stop positions.
+              // Two-point solve: K = 1.27, C = 0.36. This fits both shots; the older
+              // K=0.95/C=0.10 is off by ~2-3deg on both, and K=1.0/C=0 (mirror, stuck
+              // in prefs) is what user screenshots kept showing.
+              // v1.25: two more REAL rebounds measured from final ball-stop positions
+              // (ball stopped on the first rebound ray, so contact->stop gives the
+              // true out angle): in 31.1deg (tan .603) -> real out 23.4deg (tan .433);
+              // in 36.8deg (tan .748) -> real out 31.1deg (tan .604). K=1.27/C=0.36
+              // predicts 22.1deg / 30.5deg (within ~1deg, inside the bounce-point
+              // uncertainty). User screenshots from the same session ALSO proved the
+              // device was actually drawing with K~=1.38 (slider had been moved):
+              // every drawn segment matched a K=1.38/C=0.36 simulation to <1deg over
+              // 5 bounces, i.e. rebounds drawn ~2-3deg too steep vs the real stops.
+              // Gate 23 therefore force-resets k/c/inset prefs back to these defaults.
+              // v1.26: the affine K/C model above is superseded by the measured angle
+              // table (tblIn/tblOut). Shot power does not affect the rebound angle
+              // (verified: same aim at different powers stops farther along the SAME
+              // rebound ray). Cue position and contact point along the cushion do not
+              // matter either - only the incoming angle at the cushion.
+              // redraw() overwrites trim from prefs every frame; gate 24 force-cleans
+              // stale k/c/trim/inset prefs after install.
+              // v1.26 ANGLE TABLE (replaces the K/C affine model): measured real
+              // rebounds (in -> out, degrees from the cushion normal) on ALL FOUR
+              // cushions, many contact points, cue positions at the head spot and
+              // elsewhere. One universal curve fits everything within ~1deg:
+              //   R: 4.4->3.3, 17.4->12.5, 31.1->23.4, 34.1->26.5, 36.8->31.1,
+              //      46.0->44.5, 46.5->44.4, 52.9->51.7, 57.7->57.6
+              //   L: 34.8->28.6   T: 6.6->4.7   B: 5.7->4.3
+              // The old affine (1.27/0.36) was fine at 30-58deg but predicted ~0deg
+              // (dead-flat rebound) below ~16deg while the real ball rebounds at
+              // ~0.72*in - that shallow-angle failure is what made the drawn line
+              // look wrong depending on where the cue ball sat (corner/shallow
+              // shots). Beyond 57.7deg the rebound is ~mirror (delta already ~0),
+              // so the table runs (57.7,57.6) -> (90,90).
+              // v1.27: bank shot (17:53) measured in 55.1deg -> real out ~55.7deg
+              // (derived from the object ball's real path: drawn out was 54.4deg,
+              // the pink missed the real ghost point by ~6px and yellow was ~8deg
+              // off, predicting the corner pocket while the real ball stopped
+              // ~8deg shallower). Added midpoint anchor (55.1,55.4) between the
+              // measured (52.9,51.7) and (57.7,57.6) points: steep rebounds run
+              // ~mirror. Detector centres/radii in that shot were exact (<=2px),
+              // so the table interpolation in 53-58deg was the only error source.
+              // v1.28: pink-first refinement from 7 NEW direct single-cushion shots
+              // (18:41-18:44, cue-ball stops on the first rebound ray; measured
+              // in -> real out): 11.6->8.4, 15.0->10.4, 25.0->17.9, 33.7->27.2,
+              // 35.0->29.3, 42.2->38.0, 45.6->41.4(alignment outlier, root -0.9deg).
+              // Table errors at drawn-in were -0.6..+1.1deg (RMS ~1deg incl. stick
+              // alignment noise +-0.4deg): the old (34.1,26.5) anchor sat ~0.8deg
+              // low vs the two new 33.7/35.0 points, and (42.2) sat ~0.7deg high.
+              // Smoothed: (34.1,26.5)->(34.1,27.2), (34.8,28.6)->(34.8,28.9),
+              // added (42.2,38.0). All other anchors unchanged (46.2 supported by
+              // two direct shots at 44.4/44.5). Region >57.7deg still has NO
+              // measured points (mirror assumption) - needs grazing shots.
+              // v1.29: grazing region measured at last (3 clean pairs 20:27-20:28,
+              // cue stops on first rebound ray, target untouched): in ~64.4 -> real
+              // 64.2, in ~74.3 -> real 75.1, in ~75.1 -> real 77.0 (direct errs vs
+              // the mirror table -0.1/+0.9/+2.0deg, alignment noise ~1deg). Added
+              // anchor (74.7,75.9): segment 57.7->74.7 runs ~1.07 slope (real
+              // rebound slightly steeper than mirror), then (74.7,75.9)->(90,90).
+              // Max change vs v1.28 is ~+1deg at 75deg; full 0-76deg range measured.
+              // v1.30: table unchanged (validated 0-76deg, ~1deg). Cue detection now
+              // vetoes striped balls by colour fraction (Detector.colFrac, see there).
+              // v1.31: no table change. Yellow direction verified against geometric
+              // normal on real shots (fit err ~1.5deg = pixel noise, no code bug);
+              // remaining yellow error is pink incident error amplified on thin cuts.
+              // CaptureService now chains the blue cue trace through further ball
+              // contacts (tangent deflection each time) and draws yellow/blue for
+              // 4 cushion bounces like pink (was 1).
+              // v2.33: rebound by monotone cubic (PCHIP) curve through anchors built from
+              // all 59 measured rebounds in angle_measurements.md (39 side + 20
+              // top/bottom). Anchor OUT values are length^2-weighted local fits
+              // (long shots count most, they are the most precise) made monotonic.
+              // The curve passes through the measured angles, so rebound error
+              // there is ~0 except where repeated shots at the same angle disagreed
+              // (those were averaged). trace() chains this at every bounce.
+              // user fine-tune in degrees (trim slider, -3..+3), from prefs
+              var trim = 0f
+
+              private val inS = floatArrayOf(0.0f, 11.1f, 12.5f, 13.8f, 14.8f, 19.4f, 21.1f, 23.8f, 24.8f, 27.7f, 29.5f, 30.0f, 31.0f, 32.5f, 33.6f, 35.8f, 37.3f, 37.7f, 38.7f, 39.5f, 40.9f, 44.2f, 44.7f, 46.5f, 46.6f, 48.3f, 49.7f, 50.9f, 51.7f, 51.9f, 52.4f, 53.1f, 62.0f, 62.7f, 65.7f, 65.8f, 72.3f, 76.4f, 90.0f)
+              private val outS = floatArrayOf(0.0f, 7.9f, 9.0f, 10.3f, 11.3f, 13.7f, 15.5f, 17.6f, 18.2f, 20.6f, 22.5f, 23.1f, 24.1f, 25.8f, 27.1f, 29.9f, 31.9f, 32.7f, 34.6f, 35.9f, 37.6f, 41.1f, 41.7f, 44.1f, 44.3f, 46.2f, 47.4f, 48.1f, 49.0f, 49.3f, 50.0f, 51.0f, 61.3f, 62.4f, 65.0f, 65.1f, 73.7f, 76.7f, 90.0f)
+              private val inH = floatArrayOf(0.0f, 3.2f, 5.1f, 7.8f, 8.6f, 10.6f, 13.8f, 19.3f, 20.1f, 29.0f, 29.4f, 35.3f, 37.2f, 39.6f, 49.0f, 50.1f, 55.2f, 56.1f, 61.4f, 66.9f, 77.7f, 90.0f)
+              private val outH = floatArrayOf(0.0f, 2.3f, 3.6f, 5.4f, 6.0f, 7.6f, 9.8f, 13.3f, 13.7f, 21.9f, 24.2f, 30.1f, 33.3f, 36.2f, 47.0f, 48.7f, 54.1f, 56.0f, 59.3f, 67.5f, 77.1f, 90.0f)
+
+              private fun pchipSlope(k: Int, xs: FloatArray, ys: FloatArray): Float {
+                  val n = xs.size
+                  fun delta(i: Int): Float = (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i])
+                  if (k <= 0) { val d = delta(0); return d.coerceIn(0f, 3f * d) }
+                  if (k >= n - 1) { val d = delta(n - 2); return d.coerceIn(0f, 3f * d) }
+                  val d0 = delta(k - 1); val d1 = delta(k)
+                  if (d0 <= 0f || d1 <= 0f) return 0f
+                  val h0 = xs[k] - xs[k - 1]; val h1 = xs[k + 1] - xs[k]
+                  val w1 = 2f * h1 + h0; val w2 = h1 + 2f * h0
+                  return (w1 + w2) / (w1 / d0 + w2 / d1)
+              }
+
+              private fun pchipEval(x: Float, xs: FloatArray, ys: FloatArray): Float {
+                  if (x <= 0f) return 0f
+                  if (x >= 90f) return 90f
+                  var i = 1
+                  while (i < xs.size - 1 && x > xs[i]) i++
+                  val x0 = xs[i - 1]; val x1 = xs[i]; val h = x1 - x0
+                  val t = (x - x0) / h
+                  val y0 = ys[i - 1]; val y1 = ys[i]
+                  val m0 = pchipSlope(i - 1, xs, ys); val m1 = pchipSlope(i, xs, ys)
+                  val t2 = t * t; val t3 = t2 * t
+                  val v = (2f * t3 - 3f * t2 + 1f) * y0 + h * (t3 - 2f * t2 + t) * m0 +
+                      (-2f * t3 + 3f * t2) * y1 + h * (t3 - t2) * m1
+                  return v.coerceIn(minOf(y0, y1), maxOf(y0, y1))
+              }
+
+              private fun tableOut(inDeg: Float, horiz: Boolean = false): Float {
+                  return if (horiz) pchipEval(inDeg, inH, outH) else pchipEval(inDeg, inS, outS)
+              }
+
+              // n = direction component along the cushion normal (already flipped), t = along the cushion
+              private fun cushion(n: Float, t: Float, horiz: Boolean = false): FloatArray {
+                  val an = abs(n)
+                  if (an < 1e-6f) return floatArrayOf(n, t)
+                  val inDeg = Math.toDegrees(Math.atan2(abs(t).toDouble(), an.toDouble())).toFloat()
+                  val outDeg = (tableOut(inDeg, horiz) + trim).coerceIn(0f, 90f)
+                  val tout = Math.tan(Math.toRadians(outDeg.toDouble())).toFloat()
+                  val nn = 1f / sqrt(1f + tout * tout)
+                  val tt = tout * nn
+                  return floatArrayOf(if (n < 0f) -nn else nn, if (t < 0f) -tt else tt)
+              }
+
+              // b = [left, top, right, bottom] limits for ball CENTERS
+              // others[k] = [x, y, r]  (r = that ball's radius; if missing, rad is used)
+              // FIX: collision distance is now (rad + r_other) instead of always 2*rad.
+              // In a slightly perspective view far balls are smaller, using 2*rad for all
+              // made the ghost-ball position (and therefore the whole aim line) off by a few px.
+              fun trace(
+                  sx: Float, sy: Float, tx: Float, ty: Float,
+                  others: List<FloatArray>, rad: Float, b: FloatArray, maxB: Int
+              ): Trace {
+                  var px = sx
+                  var py = sy
+                  var dx = tx - sx
+                  var dy = ty - sy
+                  val len = hypot(dx, dy)
+                  val pts = ArrayList<FloatArray>()
+                  px = px.coerceIn(b[0], b[2])
+                  py = py.coerceIn(b[1], b[3])
+                  pts.add(floatArrayOf(px, py))
+                  if (len < 1e-3f) return Trace(pts, null, -1, 0f, 0f, 0f, 0f)
+                  dx /= len
+                  dy /= len
+                  val diag = hypot(b[2] - b[0], b[3] - b[1])
+
+                  for (i in 0..maxB) {
+                      var tW = Float.MAX_VALUE
+                      var vert = false
+                      if (dx > 1e-6f) {
+                          val t = (b[2] - px) / dx
+                          if (t > 1e-4f && t < tW) { tW = t; vert = true }
+                          else if (t >= -1e-4f && t <= 1e-4f) {
+                              // already on the wall (floating point residue after a bounce):
+                              // ignore this wall for this step, the flipped direction will leave it
+                          }
+                      } else if (dx < -1e-6f) {
+                          val t = (b[0] - px) / dx
+                          if (t > 1e-4f && t < tW) { tW = t; vert = true }
+                      }
+                      if (dy > 1e-6f) {
+                          val t = (b[3] - py) / dy
+                          if (t > 1e-4f && t < tW) { tW = t; vert = false }
+                      } else if (dy < -1e-6f) {
+                          val t = (b[1] - py) / dy
+                          if (t > 1e-4f && t < tW) { tW = t; vert = false }
+                      }
+
+                      var tB = Float.MAX_VALUE
+                      var idx = -1
+                      for (k in others.indices) {
+                          val c = others[k]
+                          val cr = if (c.size >= 3) c[2] else rad
+                          val rr = rad + cr
+                          val fx = px - c[0]
+                          val fy = py - c[1]
+                          val bb = fx * dx + fy * dy
+                          val disc = bb * bb - (fx * fx + fy * fy - rr * rr)
+                          if (disc >= 0f) {
+                              val t = -bb - sqrt(disc)
+                              if (t > 1e-3f && t < tB) { tB = t; idx = k }
+                          }
+                      }
+
+                      if (idx >= 0 && tB < tW) {
+                          val gx = px + dx * tB
+                          val gy = py + dy * tB
+                          // avoid duplicate consecutive points (caused flicker when ghost == last wall point)
+                          val last = pts.last()
+                          if (hypot(gx - last[0], gy - last[1]) > 1e-3f) {
+                              pts.add(floatArrayOf(gx, gy))
+                          }
+                          var nx = others[idx][0] - gx
+                          var ny = others[idx][1] - gy
+                          val nl = hypot(nx, ny)
+                          if (nl > 1e-6f) { nx /= nl; ny /= nl }
+                          val dn = dx * nx + dy * ny
+                          var cx = dx - nx * dn
+                          var cy = dy - ny * dn
+                          val cl = hypot(cx, cy)
+                          if (cl > 1e-6f) { cx /= cl; cy /= cl } else { cx = 0f; cy = 0f }
+                          return Trace(pts, floatArrayOf(gx, gy), idx, nx, ny, cx, cy)
+                      }
+
+                      if (tW == Float.MAX_VALUE) break
+                      if (tW > diag * 1.5f) break
+                      px += dx * tW
+                      py += dy * tW
+                      val last = pts.last()
+                      if (hypot(px - last[0], py - last[1]) > 1e-3f) {
+                          pts.add(floatArrayOf(px, py))
+                      }
+                      if (vert) {
+                          val r = cushion(-dx, dy)
+                          dx = r[0]
+                          dy = r[1]
+                      } else {
+                          val r = cushion(-dy, dx, true)
+                          dy = r[0]
+                          dx = r[1]
+                      }
+                      // nudge 0.01px inside the cushion so the next step does not re-hit
+                      // the same wall with t == 0 (this was one source of the line "jumping")
+                      px += dx * 0.01f
+                      py += dy * 0.01f
+                  }
+                  // v1.33: clamp every point into the centre-bounds rect before
+                  // returning, so a traced segment can never leave the table.
+                  for (p in pts) {
+                      p[0] = p[0].coerceIn(b[0], b[2])
+                      p[1] = p[1].coerceIn(b[1], b[3])
+                  }
+                  return Trace(pts, null, -1, 0f, 0f, 0f, 0f)
+              }
+          }
+          POOLAIM_EOF_PHYSICS_KT
+      - name: Write app/src/main/java/com/example/poolaim/Detector.kt
+        run: |
+          mkdir -p $(dirname app/src/main/java/com/example/poolaim/Detector.kt)
+          cat > app/src/main/java/com/example/poolaim/Detector.kt <<'POOLAIM_EOF_DETECTOR_KT'
+          package com.example.poolaim
+
+          class Ball(val x: Float, val y: Float, val bright: Float, val radius: Float, val colFrac: Float = 0f)
+
+          class Scene(
+              val l: Float, val t: Float, val r: Float, val b: Float,
+              val radius: Float, val balls: List<Ball>
+          )
+
+          object Detector {
+              // FIX: was 3. A 4px erosion removes overlay lines up to 8px wide in the
+              // half-res capture (= 16px on screen) with margin, so the detector no longer
+              // "sees" its own pink/yellow/cyan lines. Balls (~30px in half-res) survive.
+              private const val E = 4
+
+              // loose felt: any felt-like green OR blue, used for the table rectangle and its edges
+              // FIX: thresholds lowered (was g>=100, +30). On dim screens / different brightness
+              // the old test failed intermittently -> "table not found" -> lines vanished and came back.
+              private fun isLooseGreen(p: Int): Boolean {
+                  val r = (p shr 16) and 255
+                  val g = (p shr 8) and 255
+                  val b = p and 255
+                  return g >= 80 && g > r + 20 && g > b + 20
+              }
+
+              private fun isLooseBlue(p: Int): Boolean {
+                  val r = (p shr 16) and 255
+                  val g = (p shr 8) and 255
+                  val b = p and 255
+                  // v1.4: tightened (was +20/+15). The old loose test counted parts of the
+                  // purple wallpaper / UI as "blue felt", which could blow up the table
+                  // bbox on glitch frames and invent dozens of phantom balls.
+                  return b >= 80 && b > r + 35 && b > g + 25
+              }
+
+              private fun isLoose(p: Int): Boolean = isLooseGreen(p) || isLooseBlue(p)
+
+              // strict felt: only bright felt, dark green/blue balls fail this test
+              // FIX: lowered from 115/+45 to 95/+35 for the same brightness reason.
+              private fun isStrictGreen(p: Int): Boolean {
+                  val r = (p shr 16) and 255
+                  val g = (p shr 8) and 255
+                  val b = p and 255
+                  return g >= 95 && g > r + 35 && g > b + 35
+              }
+
+              private fun isStrictBlue(p: Int): Boolean {
+                  val r = (p shr 16) and 255
+                  val g = (p shr 8) and 255
+                  val b = p and 255
+                  return b >= 95 && b > r + 35 && b > g + 25
+              }
+
+              private fun isStrict(p: Int): Boolean = isStrictGreen(p) || isStrictBlue(p)
+
+              private fun isWhite(p: Int): Boolean {
+                  val pr = (p shr 16) and 255
+                  val pg = (p shr 8) and 255
+                  val pb = p and 255
+                  val mn = minOf(pr, pg, pb)
+                  val mx = maxOf(pr, pg, pb)
+                  // FIX: was mn > 185. On many phones the cue ball is ~170-200 due to
+                  // brightness / compression, so 185 made the cue ball "disappear" randomly.
+                  return mn > 165 && mx - mn < 60
+              }
+
+              // v1.30: strongly saturated pixel (a ball's colour band, or an overlay
+              // line crossing the sprite). Measured on user screenshots: the solid
+              // cue ball is ~0.00 coloured, striped balls are 0.30-0.90 coloured.
+              // This separates the cue from striped balls even when a striped ball's
+              // white fraction (0.58-0.71) passes the old bright>=0.55 test.
+              private fun isColored(p: Int): Boolean {
+                  val pr = (p shr 16) and 255
+                  val pg = (p shr 8) and 255
+                  val pb = p and 255
+                  return maxOf(pr, pg, pb) - minOf(pr, pg, pb) > 45 // v2.17: was 70 - pale/dark stripe bands (diff 45-70) escaped the count
+              }
+
+              // px: packed RGB (0xRRGGBB), size w*h
+              // Ball.bright = fraction of white pixels in the ball (0..1), the cue ball has the highest
+              fun detect(px: IntArray, w: Int, h: Int): Scene? {
+                  // 1) table rectangle from loose felt
+                  val loose = BooleanArray(w * h)
+                  val rowC = IntArray(h)
+                  val colC = IntArray(w)
+                  for (y in 0 until h) {
+                      for (x in 0 until w) {
+                          if (isLoose(px[y * w + x])) { loose[y * w + x] = true; rowC[y]++; colC[x]++ }
+                      }
+                  }
+                  val mr = rowC.max()
+                  val mc = colC.max()
+                  if (mr < 60 || mc < 60) return null
+                  var y0 = 0
+                  while (y0 < h && rowC[y0] < mr / 2) y0++
+                  var y1 = h - 1
+                  while (y1 > y0 && rowC[y1] < mr / 2) y1--
+                  var x0 = 0
+                  while (x0 < w && colC[x0] < mc / 2) x0++
+                  var x1 = w - 1
+                  while (x1 > x0 && colC[x1] < mc / 2) x1--
+                  val tw = x1 - x0 + 1
+                  val th = y1 - y0 + 1
+                  if (tw < 100 || th < 60) return null
+
+                  // PINK-LINE FIX (v1.2): the loose bbox ends at the OUTER edge of the cushion
+                  // strip. The ball actually stops at the dark seam line between cushion and
+                  // felt (the cushion "nose"), ~10-12 capture px inside the loose bbox.
+                  // Using the loose edge made every cushion contact point land ~12px too far
+                  // (inside the cushion), so the pink line was wrong right after the 1st bounce.
+                  // The seam is the darkest line in the median-brightness profile taken over
+                  // the central band of the table (median = robust to balls, pockets, diamonds).
+                  // Measured on Plato screenshots: seams at L118 R491 T348 B1096 (half-res),
+                  // loose edges at L109 R500 T340 B1105.
+                  fun brightAt(x: Int, y: Int): Int {
+                      val p = px[y * w + x]
+                      val g = (p shr 8) and 255
+                      val b = p and 255
+                      return if (g > b) g else b
+                  }
+                  fun colMedian(x: Int, ya: Int, yb: Int): Int {
+                      val vals = IntArray(yb - ya + 1)
+                      var i = 0
+                      for (y in ya..yb) vals[i++] = brightAt(x, y)
+                      vals.sort()
+                      return vals[vals.size / 2]
+                  }
+                  fun rowMedian(y: Int, xa: Int, xb: Int): Int {
+                      val vals = IntArray(xb - xa + 1)
+                      var i = 0
+                      for (x in xa..xb) vals[i++] = brightAt(x, y)
+                      vals.sort()
+                      return vals[vals.size / 2]
+                  }
+                  val winX = maxOf(8, tw / 10)
+                  val winY = maxOf(8, th / 10)
+                  val bandYa = y0 + th / 4
+                  val bandYb = y1 - th / 4
+                  val bandXa = x0 + tw / 4
+                  val bandXb = x1 - tw / 4
+                  val fbOff = maxOf(3, (tw * 0.03f).toInt()) // fallback cushion width ~3% of table width
+
+                  var seamL = x0 + fbOff
+                  run {
+                      var best = Int.MAX_VALUE
+                      var bx = seamL
+                      for (x in (x0 + 3)..minOf(x0 + winX, x1)) {
+                          val m = colMedian(x, bandYa, bandYb)
+                          if (m < best) { best = m; bx = x }
+                      }
+                      val plateau = colMedian(minOf(bx + winX, x1), bandYa, bandYb)
+                      if (best < plateau * 0.85f) seamL = bx
+                  }
+                  var seamR = x1 - fbOff
+                  run {
+                      var best = Int.MAX_VALUE
+                      var bx = seamR
+                      for (x in maxOf(x1 - winX, x0)..(x1 - 3)) {
+                          val m = colMedian(x, bandYa, bandYb)
+                          if (m < best) { best = m; bx = x }
+                      }
+                      val plateau = colMedian(maxOf(bx - winX, x0), bandYa, bandYb)
+                      if (best < plateau * 0.85f) seamR = bx
+                  }
+                  var seamT = y0 + fbOff
+                  run {
+                      var best = Int.MAX_VALUE
+                      var by = seamT
+                      for (y in (y0 + 3)..minOf(y0 + winY, y1)) {
+                          val m = rowMedian(y, bandXa, bandXb)
+                          if (m < best) { best = m; by = y }
+                      }
+                      val plateau = rowMedian(minOf(by + winY, y1), bandXa, bandXb)
+                      if (best < plateau * 0.85f) seamT = by
+                  }
+                  var seamB = y1 - fbOff
+                  run {
+                      var best = Int.MAX_VALUE
+                      var by = seamB
+                      for (y in maxOf(y1 - winY, y0)..(y1 - 3)) {
+                          val m = rowMedian(y, bandXa, bandXb)
+                          if (m < best) { best = m; by = y }
+                      }
+                      val plateau = rowMedian(maxOf(by - winY, y0), bandXa, bandXb)
+                      if (best < plateau * 0.85f) seamB = by
+                  }
+                  // sanity: the felt rectangle must keep most of the loose size
+                  if (seamR - seamL < tw * 0.8f) { seamL = x0 + fbOff; seamR = x1 - fbOff }
+                  if (seamB - seamT < th * 0.8f) { seamT = y0 + fbOff; seamB = y1 - fbOff }
+                  // v1.4: the real cushion strip is only ~2-3% of table width. If a seam
+                  // was "found" deeper than 6% inside, the frame is bogus (finger covering
+                  // the table, UI overlay, glitch) - fall back to the standard offset.
+                  val maxOff = maxOf(12, (tw * 0.06f).toInt())
+                  if (seamL - x0 > maxOff) seamL = x0 + fbOff
+                  if (x1 - seamR > maxOff) seamR = x1 - fbOff
+                  if (seamT - y0 > maxOff) seamT = y0 + fbOff
+                  if (y1 - seamB > maxOff) seamB = y1 - fbOff
+
+                  // 2) non-felt mask. Away from the edges, a pixel counts as ball if it is
+                  // not felt-bright FOR ITS PART OF THE TABLE (v1.11 local felt field).
+                  // The felt has a brightness gradient (bright centre ~160, edges ~110),
+                  // so a global threshold either missed green/blue balls (their green is
+                  // felt-like) or swallowed dark felt. Per-32px-block medians of strict
+                  // felt pixels track the local felt; green/blue ball bodies are darker
+                  // than their local felt and now count as ball, giving full components
+                  // (correct centres/radii -> accurate ghost point and yellow line).
+                  // Verified on user screenshots: green striped ball recovered, no new
+                  // false components, centres unchanged for other balls.
+                  val blk = 32
+                  val nbx = (tw + blk - 1) / blk
+                  val nby = (th + blk - 1) / blk
+                  val medG = Array(nby) { FloatArray(nbx) { Float.NaN } }
+                  val medB = Array(nby) { FloatArray(nbx) { Float.NaN } }
+                  val vals = ArrayList<Int>()
+                  for (by in 0 until nby) {
+                      for (bx in 0 until nbx) {
+                          val ys = y0 + by * blk
+                          val ye = minOf(ys + blk, y0 + th)
+                          val xs = x0 + bx * blk
+                          val xe = minOf(xs + blk, x0 + tw)
+                          vals.clear()
+                          for (yy in ys until ye) for (xx in xs until xe) {
+                              val p = px[yy * w + xx]
+                              if (isStrictGreen(p)) vals.add((p shr 8) and 255)
+                          }
+                          if (vals.size >= 20) { vals.sort(); medG[by][bx] = vals[vals.size / 2].toFloat() }
+                          vals.clear()
+                          for (yy in ys until ye) for (xx in xs until xe) {
+                              val p = px[yy * w + xx]
+                              if (isStrictBlue(p)) vals.add(p and 255)
+                          }
+                          if (vals.size >= 20) { vals.sort(); medB[by][bx] = vals[vals.size / 2].toFloat() }
+                      }
+                  }
+                  fun fillField(med: Array<FloatArray>) {
+                      var glob = 130f
+                      var cnt = 0
+                      var sum = 0f
+                      for (row in med) for (v in row) if (!v.isNaN()) { sum += v; cnt++ }
+                      if (cnt > 0) glob = sum / cnt
+                      var changed = true
+                      var iter = 0
+                      while (changed && iter < 12) {
+                          changed = false
+                          iter++
+                          for (by in 0 until nby) for (bx in 0 until nbx) {
+                              if (!med[by][bx].isNaN()) continue
+                              var s = 0f
+                              var c = 0
+                              if (by > 0 && !med[by - 1][bx].isNaN()) { s += med[by - 1][bx]; c++ }
+                              if (by < nby - 1 && !med[by + 1][bx].isNaN()) { s += med[by + 1][bx]; c++ }
+                              if (bx > 0 && !med[by][bx - 1].isNaN()) { s += med[by][bx - 1]; c++ }
+                              if (bx < nbx - 1 && !med[by][bx + 1].isNaN()) { s += med[by][bx + 1]; c++ }
+                              if (c > 0) { med[by][bx] = s / c; changed = true }
+                          }
+                      }
+                      for (by in 0 until nby) for (bx in 0 until nbx) if (med[by][bx].isNaN()) med[by][bx] = glob
+                  }
+                  fillField(medG)
+                  fillField(medB)
+                  fun isStrictLocal(p: Int, bx: Int, by: Int): Boolean {
+                      val r = (p shr 16) and 255
+                      val g = (p shr 8) and 255
+                      val b = p and 255
+                      val gOk = g >= 95 && g > medG[by][bx] * 0.85f && g > r + 35 && g > b + 35
+                      // v1.20 BLUE-BALL FIX: the blue ball (and purple balls) used to pass
+                      // bOk and were classified as felt, so they vanished from detection
+                      // (user screenshots: overlay said "balls: 6" with 8 balls visible,
+                      // the missing ones were the blue ball). Measured on screenshots:
+                      // blue ball pixels have G-R ~13-29 while green felt has G-R ~79,
+                      // so requiring g > r + 35 for the blue path keeps real felt (still
+                      // recognised via the green path too) but rejects blue/purple balls.
+                      // v1.22: second guard - saturated blue objects (ball sprite B-G
+                      // ~53..108) are not felt either, even if live-capture colour
+                      // scaling shifts G-R. Green felt has B-G ~ -82, so felt is safe.
+                      val bOk = b >= 95 && b > medB[by][bx] * 0.85f && b > r + 35 && b > g + 25 && g > r + 35 && b - g < 60
+                      return gOk || bOk
+                  }
+                  val ins = tw / 14
+                  val mask = BooleanArray(tw * th)
+                  for (yy in 0 until th) for (xx in 0 until tw) {
+                      val gi = (y0 + yy) * w + x0 + xx
+                      var m = !loose[gi]
+                      if (!m && xx >= ins && xx < tw - ins && yy >= ins && yy < th - ins && !isStrictLocal(px[gi], xx / blk, yy / blk)) m = true
+                      mask[yy * tw + xx] = m
+                  }
+
+                  // 3) erosion with a (2E+1) square, removes lines up to about 2E px wide
+                  val hz = BooleanArray(tw * th)
+                  for (yy in 0 until th) for (xx in E until tw - E) {
+                      val k = yy * tw + xx
+                      var ok = true
+                      for (d in -E..E) { if (!mask[k + d]) { ok = false; break } }
+                      hz[k] = ok
+                  }
+                  val er = BooleanArray(tw * th)
+                  for (yy in E until th - E) for (xx in 0 until tw) {
+                      val k = yy * tw + xx
+                      var ok = true
+                      for (d in -E..E) { if (!hz[k + d * tw]) { ok = false; break } }
+                      er[k] = ok
+                  }
+
+                  // 4) connected components that look like circles are balls
+                  val seen = BooleanArray(tw * th)
+                  val stack = IntArray(tw * th)
+                  val comp = IntArray(tw * th)
+                  val cands = ArrayList<FloatArray>()
+                  val bigs = ArrayList<IntArray>()
+                  for (s in 0 until tw * th) {
+                      if (!er[s] || seen[s]) continue
+                      var sp = 0
+                      var cn = 0
+                      stack[sp++] = s
+                      seen[s] = true
+                      var area = 0
+                      var mnX = tw
+                      var mxX = 0
+                      var mnY = th
+                      var mxY = 0
+                      var sx = 0L
+                      var sy = 0L
+                      var white = 0L
+                      var colored = 0L
+                      while (sp > 0) {
+                          val c = stack[--sp]
+                          comp[cn++] = c
+                          val cx = c % tw
+                          val cy = c / tw
+                          area++
+                          sx += cx
+                          sy += cy
+                          if (cx < mnX) mnX = cx
+                          if (cx > mxX) mxX = cx
+                          if (cy < mnY) mnY = cy
+                          if (cy > mxY) mxY = cy
+                          val p = px[(y0 + cy) * w + x0 + cx]
+                          if (isWhite(p)) white++
+                          if (isColored(p)) colored++
+                          if (cx > 0 && er[c - 1] && !seen[c - 1]) { seen[c - 1] = true; stack[sp++] = c - 1 }
+                          if (cx < tw - 1 && er[c + 1] && !seen[c + 1]) { seen[c + 1] = true; stack[sp++] = c + 1 }
+                          if (cy > 0 && er[c - tw] && !seen[c - tw]) { seen[c - tw] = true; stack[sp++] = c - tw }
+                          if (cy < th - 1 && er[c + tw] && !seen[c + tw]) { seen[c + tw] = true; stack[sp++] = c + tw }
+                      }
+                      val bw = mxX - mnX + 1
+                      val bh = mxY - mnY + 1
+                      val dia = (bw + bh) / 2f + 2f * E
+                      val aspect = bw.toFloat() / bh
+                      // v1.4: tightened from tw/70..tw/12. Real balls are ~tw/17, pockets
+                      // ~tw/13; the old lower bound (tw/70) let small UI/confetti/junction
+                      // blobs through as "balls" on glitch frames (the "35 balls" bug).
+                      // v1.5 ROOT FIX for the "35 balls" bug: area >= 50. When the cue stick
+                      // is visible (Plato aiming), its anti-aliased diagonal edge survives
+                      // the erosion as isolated 1px survivors (area=1, dia=9). They passed
+                      // the old size test, poisoned the median diameter, and the real balls
+                      // got filtered out -> "cue ball not found (balls: 31)" on screen.
+                      // Real ball components have area >= ~450 at 3/4 capture scale.
+                      val single = dia >= tw / 24f && dia <= tw / 11f &&
+                          aspect >= 0.7f && aspect <= 1.4f &&
+                          area.toFloat() / (bw * bh) >= 0.58f && area >= 50
+                      if (!single) {
+                          // compact blobs may be several touching balls, they are split below
+                          if (area >= 60 && maxOf(bw, bh) <= tw / 6) bigs.add(comp.copyOf(area))
+                          continue
+                      }
+                      // Centre estimator (v1.11): 75% centroid + 25% bbox centre.
+                      // User screenshots showed the pink line starting beside/below the
+                      // real cue centre: the cue-stick tip and aim lines attached to the
+                      // ball extend its bbox on one side, which pulls a bbox-heavy centre
+                      // toward the stick. The centroid is far less sensitive to a small
+                      // attached bulge (its area is tiny vs the ball), so weight it more.
+                      val bcx = (mnX + mxX) / 2f
+                      val bcy = (mnY + mxY) / 2f
+                      cands.add(
+                          floatArrayOf(
+                              x0 + 0.75f * (sx.toFloat() / area) + 0.25f * bcx,
+                              y0 + 0.75f * (sy.toFloat() / area) + 0.25f * bcy,
+                              dia,
+                              white.toFloat() / area,
+                              area.toFloat(),
+                              colored.toFloat() / area
+                          )
+                      )
+                  }
+                  if (cands.isEmpty()) return null
+
+                  // 4b) a compact blob that is 2-4 balls big is several touching balls: split it with k-means
+                  val medArea = cands.map { it[4] }.sorted()[cands.size / 2]
+                  val medDia = cands.map { it[2] }.sorted()[cands.size / 2]
+                  for (pix in bigs) {
+                      val n = (pix.size / medArea + 0.5f).toInt()
+                      if (n < 2 || n > 4) continue
+                      val m = pix.size
+                      val xs = FloatArray(m)
+                      val ys = FloatArray(m)
+                      var mx = 0f
+                      var my = 0f
+                      for (i in 0 until m) {
+                          xs[i] = (pix[i] % tw).toFloat()
+                          ys[i] = (pix[i] / tw).toFloat()
+                          mx += xs[i]
+                          my += ys[i]
+                      }
+                      mx /= m
+                      my /= m
+                      val kx = FloatArray(n)
+                      val ky = FloatArray(n)
+                      var bi = 0
+                      var bd = -1f
+                      for (i in 0 until m) {
+                          val d = (xs[i] - mx) * (xs[i] - mx) + (ys[i] - my) * (ys[i] - my)
+                          if (d > bd) { bd = d; bi = i }
+                      }
+                      kx[0] = xs[bi]
+                      ky[0] = ys[bi]
+                      for (k in 1 until n) {
+                          bi = 0
+                          bd = -1f
+                          for (i in 0 until m) {
+                              var dm = Float.MAX_VALUE
+                              for (j in 0 until k) {
+                                  val d = (xs[i] - kx[j]) * (xs[i] - kx[j]) + (ys[i] - ky[j]) * (ys[i] - ky[j])
+                                  if (d < dm) dm = d
+                              }
+                              if (dm > bd) { bd = dm; bi = i }
+                          }
+                          kx[k] = xs[bi]
+                          ky[k] = ys[bi]
+                      }
+                      val asg = IntArray(m)
+                      for (iter in 0 until 8) {
+                          val ax = FloatArray(n)
+                          val ay = FloatArray(n)
+                          val an = IntArray(n)
+                          for (i in 0 until m) {
+                              var bj = 0
+                              var bdist = Float.MAX_VALUE
+                              for (j in 0 until n) {
+                                  val d = (xs[i] - kx[j]) * (xs[i] - kx[j]) + (ys[i] - ky[j]) * (ys[i] - ky[j])
+                                  if (d < bdist) { bdist = d; bj = j }
+                              }
+                              asg[i] = bj
+                              ax[bj] += xs[i]
+                              ay[bj] += ys[i]
+                              an[bj]++
+                          }
+                          for (j in 0 until n) {
+                              if (an[j] > 0) { kx[j] = ax[j] / an[j]; ky[j] = ay[j] / an[j] }
+                          }
+                      }
+                      for (j in 0 until n) {
+                          var cnt = 0
+                          var wh = 0
+                          var col = 0
+                          for (i in 0 until m) {
+                              if (asg[i] != j) continue
+                              cnt++
+                              val p = px[(y0 + pix[i] / tw) * w + x0 + pix[i] % tw]
+                              if (isWhite(p)) wh++
+                              if (isColored(p)) col++
+                          }
+                          if (cnt < medArea * 0.5f) continue
+                          cands.add(floatArrayOf(x0 + kx[j], y0 + ky[j], medDia, wh.toFloat() / cnt, cnt.toFloat(), col.toFloat() / cnt))
+                      }
+                  }
+
+                  // 5) Drop seam-edge blobs (pockets) FIRST, then keep similar-sized balls.
+                  // v1.6: the median diameter is now computed after dropping pockets, so
+                  // pocket diameters cannot skew it; an absolute size window around the
+                  // true ball diameter (~tw/17) also rejects live-capture phantoms that
+                  // survived the earlier filters (the recurring "~30 balls" bug). Pocket
+                  // centres sit almost ON the seam lines, real ball centres are never
+                  // closer than one radius to a seam (v1.2 fix, kept).
+                  val inner = ArrayList<FloatArray>()
+                  for (c in cands) {
+                      val m0 = c[2] * 0.35f
+                      if (c[0] - seamL < m0 || seamR - c[0] < m0 || c[1] - seamT < m0 || seamB - c[1] < m0) continue
+                      if (c[2] < tw / 24f || c[2] > tw / 12.5f) continue
+                      inner.add(c)
+                  }
+                  if (inner.isEmpty()) return null
+                  val med = inner.map { it[2] }.sorted()[inner.size / 2]
+                  // v1.5 safety: real ball median diameter is ~tw/17. If it is tiny, the
+                  // candidate list is junk (edge survivors) - reject the frame.
+                  if (med < tw / 30f) return null
+                  val list = ArrayList<Ball>()
+                  for (c in inner) {
+                      if (c[2] < med * 0.72f || c[2] > med * 1.28f) continue
+                      // Keep each ball's own radius (dia/2) instead of one global radius.
+                      // +0.25 capture px: with the v1.11 local-felt mask the measured
+                      // diameter is already close to (slightly above) the true sprite
+                      // diameter, so only a small correction remains.
+                      // v2.26: centre correction (+0.5,+0.25 capture px). Measured on
+                      // 7 user screenshots (2026-12-25 11:43 bottom x3 + 11:49 right x2
+                      // + 11:50 top x2): in EVERY direction the pink seg1 centre sat
+                      // ~0.35-0.75 screen px WEST of the game aim-line centre (white
+                      // strip peeking only on the east side of pink, top and bottom
+                      // walls alike), and ~0.3-0.9 screen px west of the sprite centre.
+                      // The live-capture comp centre lands ~1 screen px west of the
+                      // true centre; an east+south bias of (+0.5,+0.25) capture px
+                      // (~0.7 screen px east) centres pink on the game line for all
+                      // shot directions (least-squares over the 7 shots). Supersedes
+                      // the reverted v2.25 (+1.5,+1.0) tip-based guess.
+                      list.add(Ball(c[0] + 0.5f, c[1] + 0.25f, c[3], c[2] / 2f + 0.25f, c[5]))
+                  }
+                  if (list.isEmpty()) return null
+                  // v1.4 BUG GUARD: a pool table has at most 16 balls. More than that means
+                  // a glitch frame (finger/UI/confetti detected as balls - the user saw
+                  // "35 balls" once). Reject the frame; the service keeps the last scene.
+                  if (list.size > 16) return null
+                  // Scene edges are now the felt seam (cushion nose) lines, not the loose outer
+                  // edges, so bounds = edge +/- radius lands exactly on the cushion contact.
+                  return Scene(seamL.toFloat(), seamT.toFloat(), seamR.toFloat(), seamB.toFloat(), med / 2f + 0.25f, list)
+              }
+          }
+          POOLAIM_EOF_DETECTOR_KT
+      - name: Write app/src/main/java/com/example/poolaim/CaptureService.kt
+        run: |
+          mkdir -p $(dirname app/src/main/java/com/example/poolaim/CaptureService.kt)
+          cat > app/src/main/java/com/example/poolaim/CaptureService.kt <<'POOLAIM_EOF_CAPTURESERVICE_KT'
+          package com.example.poolaim
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.Path
+          import android.graphics.PixelFormat
+          import android.hardware.display.DisplayManager
+          import android.hardware.display.VirtualDisplay
+          import android.media.ImageReader
+          import android.media.projection.MediaProjection
+          import android.media.projection.MediaProjectionManager
+          import android.os.Build
+          import android.os.Handler
+          import android.os.HandlerThread
+          import android.os.IBinder
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.util.DisplayMetrics
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.WindowManager
+
+          class OverlayView(c: Context) : View(c) {
+              var pts: FloatArray = FloatArray(0)
+              var ptsY: FloatArray = FloatArray(0)
+              var lw = 4f
+              private val line = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val lineY = Paint(Paint.ANTI_ALIAS_FLAG)
+
+              init {
+                  line.style = Paint.Style.STROKE
+                  line.strokeWidth = 4f
+                  line.strokeCap = Paint.Cap.ROUND
+                  line.color = 0xFFFF00FF.toInt()
+                  lineY.style = Paint.Style.STROKE
+                  lineY.strokeCap = Paint.Cap.ROUND
+                  lineY.color = 0xFFFFFF00.toInt()
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  fun drawPts(arr: FloatArray, paint: Paint) {
+                      if (arr.size < 4) return
+                      paint.strokeWidth = lw
+                      val path = Path()
+                      path.moveTo(arr[0], arr[1])
+                      var i = 2
+                      while (i + 1 < arr.size) {
+                          path.lineTo(arr[i], arr[i + 1])
+                          i += 2
+                      }
+                      canvas.drawPath(path, paint)
+                  }
+                  drawPts(pts, line)
+                  drawPts(ptsY, lineY)
+              }
+          }
+
+          class HandleView(c: Context) : View(c) {
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+              init {
+                  p.style = Paint.Style.STROKE
+                  p.strokeWidth = 6f
+                  p.color = 0xFFFF00FF.toInt()
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  val cx = width / 2f
+                  val cy = height / 2f
+                  canvas.drawCircle(cx, cy, cx - 8f, p)
+              }
+          }
+
+          class ScanResult(
+              val fresh: Boolean, val ok: Boolean, val scene: Scene?,
+              val cx: Float, val cy: Float, val cr: Float, val others: List<FloatArray>,
+              val aimX: Float = 0f, val aimY: Float = 0f, val hasAim: Boolean = false
+          )
+
+          class CaptureService : Service() {
+              private val handler = Handler(Looper.getMainLooper())
+              private var projection: MediaProjection? = null
+              private var vdisplay: VirtualDisplay? = null
+              private var reader: ImageReader? = null
+              private var overlay: OverlayView? = null
+              private var handle: HandleView? = null
+              private var handleLp: WindowManager.LayoutParams? = null
+              private val nudgeBtns = ArrayList<View>()
+              private val nudgeLps = ArrayList<WindowManager.LayoutParams>()
+              private val nudgeOffs = ArrayList<IntArray>()
+              private lateinit var wm: WindowManager
+              private var sw = 0
+              private var sh = 0
+              private var cw = 0
+              private var chh = 0
+              private val hs = 140
+              private val prefs by lazy { getSharedPreferences("pa", MODE_PRIVATE) }
+
+              // cached scene, refreshed continuously by a background scan; the overlay is never hidden
+              private var scene: Scene? = null
+              private var cueX = 0f
+              private var cueY = 0f
+              private var cueR = 0f
+              private var others: List<FloatArray> = emptyList()
+              private var aimX = 0f
+              private var aimY = 0f
+              private var hasAim = false
+              private var dragging = false
+              private var scanning = false
+              private var lastScan = 0L
+              private var fails = 0
+              private var pending: ScanResult? = null
+              private val worker = HandlerThread("pa-scan").also { it.start() }
+              private val bg = Handler(worker.looper)
+
+              // FIX: guards against the old bugs where every onStartCommand added another
+              // loop + another overlay/handle. That caused flicker, duplicate lines and
+              // the "suddenly goes and comes" behaviour.
+              private var loopRunning = false
+              private var rebuilding = false
+              private var loopCount = 0
+              private var cachedOverlayLoc = IntArray(2) { 0 }
+              private var overlayLocCached = false
+              // v1.11: pending overlay location (must repeat twice before being accepted)
+              private var pendingOlX = 0
+              private var pendingOlY = 0
+              private var pendingOlCount = 0
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              private val loop = object : Runnable {
+                  override fun run() {
+                      try {
+                          loopCount++
+                          // FIX: realMetrics() every 50ms was wasteful and caused jank on some
+                          // devices. Check only every 10th loop (~500ms).
+                          if (loopCount % 10 == 0) {
+                              val dm = realMetrics()
+                              if (dm.widthPixels != sw || dm.heightPixels != sh) {
+                                  rebuild(dm)
+                                  scene = null
+                                  pending = null
+                                  overlayLocCached = false
+                              }
+                          }
+                          val now = SystemClock.uptimeMillis()
+                          // v1.20: keep scanning while dragging too. Previously scans were
+                          // paused during a drag, so if the cached scene had a stale cue
+                          // position the pink line kept starting beside the real cue ball
+                          // for the whole drag (user screenshots: pink passed ~18px below
+                          // the cue centre in non-aiming frames, 0px in aiming frames).
+                          // v1.25: 180ms -> 60ms. Scan processing itself is the bottleneck,
+                          // so scans now run back-to-back; after a shot the cue position
+                          // (and therefore the pink start point) updates sooner instead
+                          // of the line sitting at the pre-shot position for seconds.
+                          if (!scanning && !rebuilding && now - lastScan > 60L) {
+                              scan()
+                          }
+                          redraw()
+                      } catch (e: Exception) {
+                          overlay?.invalidate()
+                      }
+                      handler.postDelayed(this, 50)
+                  }
+              }
+
+              @Suppress("DEPRECATION")
+              private fun realMetrics(): DisplayMetrics {
+                  val dm = DisplayMetrics()
+                  (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(dm)
+                  return dm
+              }
+
+              private fun startFg() {
+                  val chan = NotificationChannel("pa", "Pool Aim", NotificationManager.IMPORTANCE_LOW)
+                  getSystemService(NotificationManager::class.java).createNotificationChannel(chan)
+                  val n = Notification.Builder(this, "pa")
+                      .setContentTitle("Pool Aim")
+                      .setContentText("Running")
+                      .setSmallIcon(android.R.drawable.ic_menu_compass)
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                  } else {
+                      startForeground(1, n)
+                  }
+              }
+
+              @Suppress("DEPRECATION")
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent == null) { stopSelf(); return START_NOT_STICKY }
+                  startFg()
+                  val code = intent.getIntExtra("code", 0)
+                  val data = intent.getParcelableExtra<Intent>("data")
+                  if (data == null) { stopSelf(); return START_NOT_STICKY }
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                  // FIX: stop previous projection before creating a new one (leak fix)
+                  try { projection?.stop() } catch (e: Exception) { }
+                  projection = mpm.getMediaProjection(code, data)
+                  projection?.registerCallback(object : MediaProjection.Callback() {
+                      override fun onStop() { stopSelf() }
+                  }, handler)
+                  val dm = realMetrics()
+                  addViews(dm)
+                  rebuild(dm)
+                  // FIX: start the loop only once
+                  if (!loopRunning) {
+                      loopRunning = true
+                      handler.post(loop)
+                  }
+                  return START_NOT_STICKY
+              }
+
+              private fun removeViews() {
+                  try { overlay?.let { wm.removeView(it) } } catch (e: Exception) { }
+                  try { handle?.let { wm.removeView(it) } } catch (e: Exception) { }
+                  for (b in nudgeBtns) { try { wm.removeView(b) } catch (e: Exception) { } }
+                  nudgeBtns.clear(); nudgeLps.clear(); nudgeOffs.clear()
+                  overlay = null
+                  handle = null
+                  handleLp = null
+                  overlayLocCached = false
+              }
+
+              @Suppress("DEPRECATION")
+              private fun addViews(dm: DisplayMetrics) {
+                  // FIX: remove old overlay/handle first so we never stack duplicates
+                  removeViews()
+
+                  val base = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                      WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+
+                  val lp = WindowManager.LayoutParams(
+                      dm.widthPixels, dm.heightPixels,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      base or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  lp.gravity = Gravity.TOP or Gravity.START
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                  }
+                  val ov = OverlayView(this)
+                  overlay = ov
+                  wm.addView(ov, lp)
+
+                  val hl = WindowManager.LayoutParams(
+                      hs, hs,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      base,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  hl.gravity = Gravity.TOP or Gravity.START
+                  hl.x = dm.widthPixels / 2
+                  hl.y = dm.heightPixels / 2
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      hl.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                  }
+                  handleLp = hl
+                  val hv = HandleView(this)
+                  handle = hv
+                  hv.setOnTouchListener(object : View.OnTouchListener {
+                      var ox = 0
+                      var oy = 0
+                      var dx = 0f
+                      var dy = 0f
+                      override fun onTouch(v: View, e: MotionEvent): Boolean {
+                          when (e.action) {
+                              MotionEvent.ACTION_DOWN -> {
+                                  dragging = true
+                                  ox = hl.x
+                                  oy = hl.y
+                                  dx = e.rawX
+                                  dy = e.rawY
+                              }
+                              MotionEvent.ACTION_MOVE -> {
+                                  // v1.27: drag sensitivity slider (prefs "sens", 0.3..3.0,
+                                  // default 1.0): <1 = handle moves slower than the finger
+                                  // (fine aiming), >1 = faster (quick big rotations).
+                                  val sens = prefs.getFloat("sens", 1f).coerceIn(0.3f, 3f)
+                                  hl.x = ox + ((e.rawX - dx) * sens).toInt()
+                                  hl.y = oy + ((e.rawY - dy) * sens).toInt()
+                                  wm.updateViewLayout(v, hl)
+                              }
+                              MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                  dragging = false
+                              }
+                          }
+                          return true
+                      }
+                  })
+                  wm.addView(hv, hl)
+                  addNudgeButtons(dm)
+              }
+
+              // v2.27: fine nudge buttons for the manual ring (user request 2026-12-25:
+              // move the ring with buttons for precision). Four small semi-transparent
+              // arrow buttons sit just outside the ring (up/down/left/right at 108px
+              // from centre) and follow it. One tap = 2 screen px (fine step the user
+              // picked); holding a button repeats every 70ms after a 350ms delay.
+              private fun addNudgeButtons(dm: DisplayMetrics) {
+                  val specs = arrayOf(
+                      arrayOf("▲", 0, -108, 0, -2),
+                      arrayOf("▼", 0, 108, 0, 2),
+                      arrayOf("◀", -108, 0, -2, 0),
+                      arrayOf("▶", 108, 0, 2, 0)
+                  )
+                  for (s in specs) {
+                      val tv = android.widget.TextView(this)
+                      tv.text = s[0] as String
+                      tv.textSize = 20f
+                      tv.gravity = Gravity.CENTER
+                      tv.setTextColor(Color.WHITE)
+                      tv.setBackgroundColor(0x55000000.toInt())
+                      val lp = WindowManager.LayoutParams(
+                          64, 64,
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                              WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                              WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                          PixelFormat.TRANSLUCENT
+                      )
+                      lp.gravity = Gravity.TOP or Gravity.START
+                      if (Build.VERSION.SDK_INT >= 28) {
+                          lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                      }
+                      val dx = s[3] as Int
+                      val dy = s[4] as Int
+                      val rep = object : Runnable {
+                          override fun run() {
+                              nudgeHandle(dx, dy)
+                              handler.postDelayed(this, 70)
+                          }
+                      }
+                      tv.setOnTouchListener(object : View.OnTouchListener {
+                          override fun onTouch(v: View, e: MotionEvent): Boolean {
+                              when (e.action) {
+                                  MotionEvent.ACTION_DOWN -> {
+                                      nudgeHandle(dx, dy)
+                                      handler.postDelayed(rep, 350)
+                                  }
+                                  MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> handler.removeCallbacks(rep)
+                              }
+                              return true
+                          }
+                      })
+                      nudgeBtns.add(tv)
+                      nudgeLps.add(lp)
+                      nudgeOffs.add(intArrayOf(s[1] as Int, s[2] as Int))
+                      wm.addView(tv, lp)
+                  }
+                  updateNudgeButtons()
+              }
+
+              private fun nudgeHandle(dx: Int, dy: Int) {
+                  val hl = handleLp ?: return
+                  val hv = handle ?: return
+                  hl.x += dx
+                  hl.y += dy
+                  try { wm.updateViewLayout(hv, hl) } catch (e: Exception) { }
+                  updateNudgeButtons()
+              }
+
+              private fun updateNudgeButtons() {
+                  val hl = handleLp ?: return
+                  val cx = hl.x + hs / 2
+                  val cy = hl.y + hs / 2
+                  for (i in nudgeBtns.indices) {
+                      val lp = nudgeLps[i]
+                      lp.x = cx + nudgeOffs[i][0] - 32
+                      lp.y = cy + nudgeOffs[i][1] - 32
+                      try { wm.updateViewLayout(nudgeBtns[i], lp) } catch (e: Exception) { }
+                  }
+              }
+
+              private fun rebuild(dm: DisplayMetrics) {
+                  // FIX: flag so scan() does not use a reader that is being closed (race fix)
+                  rebuilding = true
+                  try {
+                      sw = dm.widthPixels
+                      sh = dm.heightPixels
+                      // YELLOW-LINE FIX (v1.3): capture scale 3/4 (was 1/2). The yellow
+                      // (target ball) direction is set by the line of centres at impact -
+                      // a baseline of only (r_cue + r_target) ~47 screen px - so centre
+                      // errors of 1-2px swing it by several degrees. Higher capture scale
+                      // plus temporal smoothing (blendScan) cuts that error down a lot.
+                      // Seam detection is scale-independent (verified at 0.75 on screenshots).
+                      cw = sw * 3 / 4
+                      chh = sh * 3 / 4
+                      reader?.close()
+                      val r = ImageReader.newInstance(cw, chh, PixelFormat.RGBA_8888, 3)
+                      reader = r
+                      if (vdisplay == null) {
+                          vdisplay = projection?.createVirtualDisplay(
+                              "pa", cw, chh, dm.densityDpi,
+                              DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                              r.surface, null, handler
+                          )
+                      } else {
+                          vdisplay?.resize(cw, chh, dm.densityDpi)
+                          vdisplay?.surface = r.surface
+                      }
+                      val ov = overlay
+                      val lp = ov?.layoutParams as? WindowManager.LayoutParams
+                      if (ov != null && lp != null) {
+                          lp.width = sw
+                          lp.height = sh
+                          wm.updateViewLayout(ov, lp)
+                      }
+                      val hv = handle
+                      val hl = handleLp
+                      if (hv != null && hl != null) {
+                          hl.x = sw / 2
+                          hl.y = sh / 2
+                          wm.updateViewLayout(hv, hl)
+                      }
+                      overlayLocCached = false
+                  } finally {
+                      rebuilding = false
+                  }
+              }
+
+              // scans the live screen on a background thread; the overlay stays visible
+              // (its lines are thinner than the detector's erosion window, so they are ignored)
+              private fun scan() {
+                  if (scanning || rebuilding) return
+                  scanning = true
+                  val r = reader
+                  bg.post {
+                      var res: ScanResult? = null
+                      var err: String? = null
+                      try {
+                          res = grab(r)
+                      } catch (e: Exception) {
+                          err = "error: " + e.message
+                      }
+                      handler.post {
+                          applyScan(res, err)
+                          lastScan = SystemClock.uptimeMillis()
+                          scanning = false
+                      }
+                  }
+              }
+
+              private fun near(ax: Float, ay: Float, bx: Float, by: Float): Boolean {
+                  // FIX: was 4px (8px on screen). Detection noise of 5-6px in half-res is
+                  // common (compression, shading), which made "same" fail constantly and
+                  // the lines jump. 8px in half-res (16px on screen) is stable but still tight.
+                  return Math.abs(ax - bx) < 8f && Math.abs(ay - by) < 8f
+              }
+
+              private fun dist(ax: Float, ay: Float, bx: Float, by: Float): Float {
+                  val dx = ax - bx
+                  val dy = ay - by
+                  return kotlin.math.sqrt(dx * dx + dy * dy)
+              }
+
+              private fun same(
+                  cx1: Float, cy1: Float, o1: List<FloatArray>,
+                  cx2: Float, cy2: Float, o2: List<FloatArray>
+              ): Boolean {
+                  if (o1.size != o2.size || !near(cx1, cy1, cx2, cy2)) return false
+                  // v1.10: tolerate up to 2 mismatched balls. In a full rack the touching
+                  // cluster splits slightly differently every scan; requiring ALL balls
+                  // to match within 8px meant scenes rarely agreed, so the accepted
+                  // scene lagged and then suddenly jumped (lines flickering/changing
+                  // target). The cue ball itself must still match (near check above).
+                  var misses = 0
+                  for (a in o1) {
+                      var found = false
+                      for (b in o2) if (near(a[0], a[1], b[0], b[1])) { found = true; break }
+                      if (!found) { misses++; if (misses > 2) return false }
+                  }
+                  return true
+              }
+
+              // YELLOW/PINK FIX (v1.3): exponential smoothing of ball centres, radii and
+              // table edges toward each new scan. Live captures jitter by ~1 capture px
+              // between scans (downscale aliasing); while aiming at static balls this
+              // averages the jitter out, so the pink line stops wandering up/down and the
+              // yellow direction (short cue-target baseline) becomes stable and accurate.
+              private fun blendScan(res: ScanResult, a: Float) {
+                  val sc = scene ?: return
+                  val rs = res.scene ?: return
+                  cueX += (res.cx - cueX) * a
+                  cueY += (res.cy - cueY) * a
+                  cueR += (res.cr - cueR) * a
+                  aimX = res.aimX; aimY = res.aimY; hasAim = res.hasAim
+                  if (res.others.size == others.size) {
+                      for (o in res.others) {
+                          var best: FloatArray? = null
+                          var bd = 12f
+                          for (m in others) {
+                              val d = dist(o[0], o[1], m[0], m[1])
+                              if (d < bd) { bd = d; best = m }
+                          }
+                          if (best != null) {
+                              best[0] += (o[0] - best[0]) * a
+                              best[1] += (o[1] - best[1]) * a
+                              if (best.size >= 3 && o.size >= 3) best[2] += (o[2] - best[2]) * a
+                          }
+                      }
+                  }
+                  scene = Scene(
+                      sc.l + (rs.l - sc.l) * a, sc.t + (rs.t - sc.t) * a,
+                      sc.r + (rs.r - sc.r) * a, sc.b + (rs.b - sc.b) * a,
+                      sc.radius + (rs.radius - sc.radius) * a, sc.balls
+                  )
+              }
+
+              private fun applyScan(res: ScanResult?, err: String?) {
+                  if (err != null) {
+                      // v2.23: keep the last good scene on a grab error. Nulling it
+                      // here (and in the fails branch below) made the pink line
+                      // vanish and stay gone while scans kept failing (e.g. cue
+                      // ball shaded against a cushion). A stale line beats no line;
+                      // the next good scan snaps via the movedFar path anyway.
+                      return
+                  }
+                  if (res == null || !res.fresh) {
+                      return
+                  }
+                  if (res.ok) {
+                      fails = 0
+                      val cur = scene
+                      if (cur != null && same(cueX, cueY, others, res.cx, res.cy, res.others)) {
+                          // nothing really moved: gently smooth toward the new scan instead
+                          // of freezing the old (jitter-biased) coordinates forever (v1.3)
+                          blendScan(res, 0.4f)
+                          pending = null
+                      } else {
+                          // FIX: if the cue ball moved a lot (>40px half-res = a real shot),
+                          // accept immediately instead of waiting for 2 agreeing scans.
+                          // The old logic froze the lines during the whole shot and then
+                          // they "suddenly jumped" to the final position.
+                          // v1.7: threshold 40->24 capture px. A cue ball that moved more
+                          // than ~32 screen px snaps to the new scan immediately, so the
+                          // pink line does not keep starting from the pre-shot position.
+                          val movedFar = cur != null && dist(cueX, cueY, res.cx, res.cy) > 24f
+                          val p = pending
+                          // v1.4 BUG GUARD: while aiming at a static table the ball count
+                          // cannot suddenly jump by >4 (finger over the table, UI popups,
+                          // glitch frames). Reject such scans instead of letting two
+                          // agreeing bad scans replace the good scene ("35 balls" bug).
+                          val countJump = cur != null && !movedFar && kotlin.math.abs(res.others.size - others.size) > 4
+                          // v1.20 PINK-START FIX: also accept when two consecutive scans
+                          // agree on the CUE position alone (near = within 8px). Before,
+                          // agreement required ALL other balls to match too; with the
+                          // top-right cluster splitting differently between scans (and
+                          // the blue ball flickering in/out of detection) that could
+                          // block acceptance forever, freezing cueX beside the real cue
+                          // ball while the pink line started from the stale position.
+                          val cueAgrees = p != null && near(p.cx, p.cy, res.cx, res.cy)
+                          if (!countJump && (cur == null || movedFar || cueAgrees || (p != null && same(p.cx, p.cy, p.others, res.cx, res.cy, res.others)))) {
+                              // a small change is accepted only when two scans in a row agree;
+                              // blend it halfway (v1.3) instead of snapping, unless the cue
+                              // ball is still far from the new scan (then snap fully)
+                              if (cur != null && !movedFar && scene != null && res.scene != null && res.others.size == others.size) {
+                                  blendScan(res, 0.5f)
+                                  if (dist(cueX, cueY, res.cx, res.cy) > 6f) {
+                                      scene = res.scene
+                                      cueX = res.cx
+                                      cueY = res.cy
+                                      cueR = res.cr
+                                      others = res.others
+                                      aimX = res.aimX; aimY = res.aimY; hasAim = res.hasAim
+                                  }
+                              } else {
+                                  scene = res.scene
+                                  cueX = res.cx
+                                  cueY = res.cy
+                                  cueR = res.cr
+                                  others = res.others
+                                      aimX = res.aimX; aimY = res.aimY; hasAim = res.hasAim
+                              }
+                              pending = null
+                          } else {
+                              pending = res
+                          }
+                      }
+                  } else {
+                      // the cue stick, a hand or an animation can hide the table for a moment: keep the last good scene
+                      fails++
+                      // v1.10: back to 5 fails (~2.5-3s). 3 was too aggressive: brief
+                      // occlusions (cue stick, finger) cleared the scene and the lines
+                      // visibly blinked out and back ("line comes and goes"). Real moves
+                      // are handled by the movedFar snap, not by clearing.
+                      // v2.23: never clear the scene on fails alone. If the cue ball
+                      // stays hard to detect (shaded against a cushion/pocket), the
+                      // old >=5 rule deleted the scene and with it the pink line for
+                      // good ("line goes away and doesn't come back", user report).
+                      // Keep the last good scene; scans resume the moment detection
+                      // succeeds again. Scene is still cleared on rebuild/resize.
+                  }
+              }
+
+              private fun grab(r: ImageReader?): ScanResult {
+                  val img = r?.acquireLatestImage() ?: return ScanResult(false, false, null, 0f, 0f, 0f, emptyList())
+                  val w = img.width
+                  val h = img.height
+                  val plane = img.planes[0]
+                  val rs = plane.rowStride
+                  val ps = plane.pixelStride
+                  val buf = plane.buffer
+                  val bytes = ByteArray(buf.remaining())
+                  buf.get(bytes)
+                  img.close()
+
+                  val px = IntArray(w * h)
+                  for (y in 0 until h) {
+                      var idx = y * rs
+                      val row = y * w
+                      for (x in 0 until w) {
+                          px[row + x] = ((bytes[idx].toInt() and 255) shl 16) or
+                              ((bytes[idx + 1].toInt() and 255) shl 8) or
+                              (bytes[idx + 2].toInt() and 255)
+                          idx += ps
+                      }
+                  }
+
+                  val sc = Detector.detect(px, w, h)
+                      ?: return ScanResult(true, false, null, 0f, 0f, 0f, emptyList())
+                  // Cue-ball choice (v2.17): strict candidates first
+                  // (bright>=0.60, colFrac<=0.25, right diameter). Among them the
+                  // nearest to the previous cue spot wins - a striped ball elsewhere
+                  // can no longer hijack "cue" just by being brightest. Otherwise the
+                  // least-coloured candidate wins (real cue ~0.00). Fallback keeps a
+                  // colour cap (0.30) so a striped ball never wins by default; if
+                  // nothing passes, reject the scan and keep the last good scene.
+                  // v2.27 CUE-JUMP FIX (user report 2026-12-25: pink keeps jumping from the
+                  // white ball onto striped balls): measured at capture scale the real
+                  // cue is bright 0.98/col 0.00 clean but 0.84-0.88 / col 0.12-0.16 in
+                  // play (the pink line crossing it counts as coloured pixels), while
+                  // isolated striped balls are bright <=0.37 / col >=0.50. The old
+                  // strict col cap 0.18 sat right at the in-play cue value, and the
+                  // rescue/global paths had NO brightness gate, so a shaded cue could
+                  // fail every gate and a nearby/pale striped ball hijack "cue".
+                  // Fix: strict col cap 0.18 -> 0.25 (still far below striped ~0.50),
+                  // and bright>=0.55 gates on fallback/rescue/global (cue >=0.84
+                  // measured; striped singles <=0.37).
+                  val medDia = sc.radius * 2f
+                  var cue: Ball? = null
+                  val strict = sc.balls.filter { b ->
+                                        b.bright >= 0.60f && b.colFrac <= 0.25f &&
+                                        b.radius * 2f >= medDia * 0.82f && b.radius * 2f <= medDia * 1.22f
+                  }
+                  if (scene != null) {
+                      // continuity first: nearest strict ball to the previous cue spot
+                      var nd = 60f
+                      for (b in strict) {
+                          val d = dist(cueX, cueY, b.x, b.y)
+                          if (d < nd) { nd = d; cue = b }
+                      }
+                  }
+                  if (cue == null) {
+                      // v2.28 TIGHT global reacquire (bright>=0.75, col<=0.20):
+                      // 2026-12-25 16:43 photos show the cue still jumping to a
+                      // striped purple ball: when the cue comp is transiently
+                      // invalid (stick/pink root merged, fill<0.58 -> not a single,
+                      // k-means n=1 skipped), the loose global pick chose the
+                      // striped k-means cluster (measured bright ~0.57, col ~0.17)
+                      // over keeping the scene. Real cue measures bright 0.84-0.98 /
+                      // col 0.00-0.16, so bright>=0.75 separates them cleanly. If
+                      // nothing passes tight, cue stays null below and the scan
+                      // fails -> last good scene is kept (pink stays on the white
+                      // ball) instead of jumping. Game-switch reacquire still works:
+                      // the new cue is clean (bright>=0.84, col~0.0).
+                      var bestCol = Float.MAX_VALUE
+                      var bestBright = -1f
+                      for (b in sc.balls) {
+                          if (b.bright < 0.75f) continue
+                          if (b.colFrac > 0.20f) continue
+                          val dia = b.radius * 2f
+                          if (dia < medDia * 0.82f || dia > medDia * 1.22f) continue
+                          if (b.colFrac < bestCol || (b.colFrac == bestCol && b.bright > bestBright)) {
+                              bestCol = b.colFrac; bestBright = b.bright; cue = b
+                          }
+                      }
+                  }
+                  if (cue == null && scene != null) {
+                      // rescue-near (v2.23, bright-gated v2.27): cue shaded/merged
+                      // but its comp still exists near the previous spot.
+                      var nd2 = 60f
+                      var nearB: Ball? = null
+                      for (b in sc.balls) {
+                          if (b.colFrac > 0.35f) continue
+                          if (b.bright < 0.55f) continue
+                          val dia2 = b.radius * 2f
+                          if (dia2 < medDia * 0.82f || dia2 > medDia * 1.22f) continue
+                          val d2 = dist(cueX, cueY, b.x, b.y)
+                          if (d2 < nd2) { nd2 = d2; nearB = b }
+                      }
+                      cue = nearB
+                  }
+                  if (cue == null && scene == null) {
+                      // first lock-on before any scene exists: permissive but
+                      // brightness-gated global pick.
+                      var bestCol3 = Float.MAX_VALUE
+                      var bestBright3 = -1f
+                      for (b in sc.balls) {
+                          if (b.bright < 0.55f) continue
+                          if (b.colFrac > 0.35f) continue
+                          val dia3 = b.radius * 2f
+                          if (dia3 < medDia * 0.82f || dia3 > medDia * 1.22f) continue
+                          if (b.colFrac < bestCol3 || (b.colFrac == bestCol3 && b.bright > bestBright3)) {
+                              bestCol3 = b.colFrac; bestBright3 = b.bright; cue = b
+                          }
+                      }
+                  }
+                  if (cue == null) {
+                                        return ScanResult(true, false, null, 0f, 0f, 0f, emptyList())
+                  }
+                  // v2.21: AUTO-AIM ray scan deleted with auto mode.
+                  // Aim fields stay (always unused) for ScanResult compatibility.
+                  var aimXv = 0f
+                  var aimYv = 0f
+                  var aimFound = false
+                  val list = ArrayList<FloatArray>()
+                  for (b in sc.balls) if (b !== cue) list.add(floatArrayOf(b.x, b.y, b.radius))
+                  return ScanResult(true, true, sc, cue.x, cue.y, cue.radius, list, aimXv, aimYv, aimFound)
+              }
+
+              private fun redraw() {
+                  val ov = overlay ?: return
+                  val hv = handle ?: return
+                  val sc = scene
+                  if (sc == null) { ov.pts = FloatArray(0); ov.ptsY = FloatArray(0); ov.invalidate(); return }
+                  val kx = cw.toFloat() / sw
+                  val ky = chh.toFloat() / sh
+                  val tmpLoc = IntArray(2)
+                  ov.getLocationOnScreen(tmpLoc)
+                  if (!overlayLocCached) {
+                      cachedOverlayLoc[0] = tmpLoc[0]
+                      cachedOverlayLoc[1] = tmpLoc[1]
+                      overlayLocCached = true
+                      pendingOlCount = 0
+                  } else if (tmpLoc[0] == cachedOverlayLoc[0] && tmpLoc[1] == cachedOverlayLoc[1]) {
+                      pendingOlCount = 0
+                  } else {
+                      if (tmpLoc[0] == pendingOlX && tmpLoc[1] == pendingOlY) {
+                          pendingOlCount++
+                      } else {
+                          pendingOlX = tmpLoc[0]
+                          pendingOlY = tmpLoc[1]
+                          pendingOlCount = 1
+                      }
+                      if (pendingOlCount >= 2) {
+                          cachedOverlayLoc[0] = tmpLoc[0]
+                          cachedOverlayLoc[1] = tmpLoc[1]
+                          pendingOlCount = 0
+                      }
+                  }
+                  val ol = cachedOverlayLoc
+                  val hp = IntArray(2)
+                  hv.getLocationOnScreen(hp)
+                  var ax = (hp[0] + hs / 2f) * kx
+                  var ay = (hp[1] + hs / 2f) * ky
+                  // v2.21: auto mode deleted. Aim always comes from the pink
+                  // manual ring position (ax/ay computed above from the handle).
+                  hv.visibility = View.VISIBLE
+                  updateNudgeButtons()
+                  // v2.24: clamp the working radius to +-10% of the median ball
+                  // radius. One noisy cue-radius read (ball split by an overlay
+                  // line, shading) shifted every bound by several px and the pink
+                  // vertex wandered off the white ring centre scene to scene
+                  // (2026-12-25 11:24 photo: vertex 7.6 screen px short on the
+                  // right wall, while 6 other right-wall photos at inset=-4
+                  // centred within ~3px with biasR=-1.8 -- so biasR stays, the
+                  // radius is clamped instead). All bias calibrations use the
+                  // user's inset=-4 photo series; deltas are relative to that.
+                  val rad = (if (cueR > 0f) cueR else sc.radius).coerceIn(sc.radius * 0.9f, sc.radius * 1.1f)
+                  Physics.trim = prefs.getFloat("trim", 0f)
+                  val inset = prefs.getFloat("inset", 0f)
+                  val bounces = prefs.getInt("bounces", 4).coerceIn(0, 8)
+                  ov.lw = prefs.getFloat("lw", 4f).coerceIn(1f, 12f)
+                  // v2.19: per-wall bound biases so the pink breakpoint lands
+                  // exactly on the centre of the game's white aiming ring.
+                  // Measured 2026-12-25 from screenshots at inset=-4 (centreline
+                  // fits of the two pink segments at each ring): RIGHT vertex sat
+                  // a median 2.36 screen px (1.77 capture px) toward the wall
+                  // past the ring centre (21 good fits) -> biasR -1.8. BOTTOM
+                  // (02:58 shot minus the old +17 bias, and the 22:41 ring fit)
+                  // was already within ~0.2 capture px -> biasB -0.2. LEFT/TOP
+                  // had no trusted direct ring shots, so their biases come from
+                  // simulating this app's own seam detection at capture scale
+                  // (picks L177 R737 T523 B1644 vs true seams) mirrored against
+                  // the measured R/B errors -> biasL +1.4, biasT +0.5. All values
+                  // are capture px on top of the user's inset (-4 working value);
+                  // angle tables unchanged.
+                  // v2.23: TOP/LEFT biases recalibrated directly against the game's
+                  // white ring centre (circle-fitted, R20 screen px) from aiming
+                  // photos: on top shots (in ~50-58deg) the pink vertex sat right
+                  // of the ring centre, needing the top bound ~4.1 screen px
+                  // (3.1 capture px) farther from the seam; the left-wall photo
+                  // needed ~2.1 screen px (1.6 capture px) farther from the left
+                  // seam. RIGHT/BOTTOM ring fits were already centred, unchanged.
+                  val biasL = 3.0f
+                  val biasT = 3.0f
+                  val biasR = -1.8f
+                  val biasB = -0.2f
+                  val bounds = floatArrayOf(sc.l + rad + inset + biasL, sc.t + rad + inset + biasT, sc.r - rad - inset + biasR, sc.b - rad - inset + biasB)
+                  // v2.20: TRUE ball radius for ball-ball contact only (bounds above
+                  // keep using the app radius + calibrated biases). The app's
+                  // measured ball radius is ~18.1 capture px (from the v2.19 bound
+                  // errors and the 02:58 ghost distance of 48.1 screen px), while
+                  // the game's true radius is ~15.4 capture px (aiming-ring centre
+                  // sits 20.5 screen px from the seam; ball sprite diameter
+                  // 42-44 screen px). Subtracting 2.7px per ball puts the pink
+                  // endpoint (cue centre at contact) exactly on the centre of the
+                  // game's white aiming ring behind the object ball, and makes
+                  // the yellow object-ball direction exact. Angles unchanged.
+                  val radCorr = (rad - 2.7f).coerceAtLeast(1f)
+                  val othersCorr = others.map { floatArrayOf(it[0], it[1], (it[2] - 2.7f).coerceAtLeast(1f)) }
+                  val tr = Physics.trace(cueX, cueY, ax, ay, othersCorr, radCorr, bounds, bounces)
+                  val drawPts = ArrayList<FloatArray>()
+                  drawPts.addAll(tr.pts)
+                  if (drawPts.isNotEmpty()) drawPts[0] = floatArrayOf(cueX, cueY)
+                  val o = FloatArray(drawPts.size * 2)
+                  for (i in drawPts.indices) {
+                      o[i * 2] = drawPts[i][0].coerceIn(sc.l - 4f, sc.r + 4f) / kx - ol[0]
+                      o[i * 2 + 1] = drawPts[i][1].coerceIn(sc.t - 4f, sc.b + 4f) / ky - ol[1]
+                  }
+                  // v2.17 YELLOW: object-ball direction after cue contact.
+                  // tr.ghost/nx/ny are set when the pink trace hits a ball: draw the
+                  // struck ball path with the same Physics.trace (angles unchanged).
+                  var oyArr = FloatArray(0)
+                  val gi = tr.idx
+                  if (tr.ghost != null && gi >= 0 && gi < others.size) {
+                      val ob = others[gi]
+                      val nl = Math.hypot(tr.nx.toDouble(), tr.ny.toDouble()).toFloat()
+                      if (nl > 1e-6f) {
+                          val rest = othersCorr.filterIndexed { i2x, oth -> i2x != gi }
+                          val ytr = Physics.trace(ob[0], ob[1], ob[0] + tr.nx / nl * 100f, ob[1] + tr.ny / nl * 100f, rest, radCorr, bounds, bounces)
+                          val yPts = ArrayList<FloatArray>()
+                          yPts.addAll(ytr.pts)
+                          if (yPts.isNotEmpty()) yPts[0] = floatArrayOf(ob[0], ob[1])
+                          val yo = FloatArray(yPts.size * 2)
+                          for (i2x in yPts.indices) {
+                              yo[i2x * 2] = yPts[i2x][0].coerceIn(sc.l - 4f, sc.r + 4f) / kx - ol[0]
+                              yo[i2x * 2 + 1] = yPts[i2x][1].coerceIn(sc.t - 4f, sc.b + 4f) / ky - ol[1]
+                          }
+                          oyArr = yo
+                      }
+                  }
+                  ov.ptsY = oyArr
+                  ov.pts = o
+                  ov.invalidate()
+              }
+
+              override fun onDestroy() {
+                  loopRunning = false
+                  handler.removeCallbacksAndMessages(null)
+                  bg.removeCallbacksAndMessages(null)
+                  worker.quitSafely()
+                  removeViews()
+                  vdisplay?.release()
+                  reader?.close()
+                  projection?.stop()
+                  super.onDestroy()
+              }
+          }
+          POOLAIM_EOF_CAPTURESERVICE_KT
+      - name: Accept Android licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PoolAim-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
